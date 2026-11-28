@@ -33,6 +33,26 @@ def test_listings_print_a_table_or_json(api):
     assert json.loads(out)[0]["alias"] == "fleetsight"
 
 
+def test_projects_list_names_each_organization_by_its_slug(api):
+    org = "res.organization.o"
+    api.routes[("GET", "/filesystem/projects")] = {"object": "list", "data": [
+        {**PROJECTS["data"][0], "organization_id": org},
+        {"id": "res.project.q", "alias": "elsewhere", "name": "Elsewhere", "organization_id": "res.organization.unseen"}]}
+    api.routes[("GET", "/organizations")] = {"object": "list", "data": [{"id": org, "slug": "acme", "name": "Acme"}]}
+    lines = run("projects", "list").output.splitlines()
+    assert lines[0].split()[:3] == ["id", "alias", "organization"]
+    assert "acme" in lines[2] and "res.organization.unseen" in lines[3]    # an organization not listed keeps its id
+    # --json is what the API answered
+    assert "organization" not in json.loads(run("--json", "projects", "list").output)[0]
+    # --organization takes the slug
+    run("projects", "list", "--organization", "acme")
+    assert [c for c in api.calls if c["path"] == "/filesystem/projects"][-1]["query"] == {"organization_id": org}
+    assert "no organization 'nope'" in run("projects", "list", "--organization", "nope").output
+    # the organizations cannot be listed: the projects still are
+    api.routes[("GET", "/organizations")] = 403
+    assert "fleetsight" in run("projects", "list").output
+
+
 def test_a_dataset_is_named_project_dot_dataset(api):
     api.routes[("GET", "/datasets/{id}")] = {"id": "res.dataset.d", "alias": "aisdk_positions"}
     result = run("datasets", "get", "fleetsight.aisdk_positions")
@@ -87,7 +107,8 @@ def test_builds_run_resolves_the_target_and_waits(api, monkeypatch):
     api.routes[("GET", "/orchestration/builds/{id}")] = {"id": "build.1", "status": "SUCCESS", "target_id": "res.dataset.d"}
     result = run("builds", "run", "fleetsight.aisdk_positions", "--target-only", "--wait")
     assert result.exit_code == 0 and "SUCCESS" in result.output
-    assert api.calls[-3]["json"] == {"target_id": "res.dataset.d", "target_only": True}
+    posted = [c for c in api.calls if (c["method"], c["path"]) == ("POST", "/orchestration/builds")]
+    assert posted[-1]["json"] == {"target_id": "res.dataset.d", "target_only": True}
     api.routes[("GET", "/orchestration/builds/{id}")] = {"id": "build.1", "status": "FAILED", "error_message": "boom"}
     assert run("builds", "run", "fleetsight.aisdk_positions", "--wait").exit_code == 1
 

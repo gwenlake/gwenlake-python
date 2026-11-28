@@ -5,7 +5,7 @@ Gwenlake APIs (inference: models, chat completions, embeddings) and to
 **Gwenlake Atlas**, the data platform: projects, datasets, files, SQL,
 transforms, builds, schedules, lineage, repositories, models, agents. One
 `Gwenlake` client wraps every resource behind one authenticated transport, and
-the `gwenlake` command (alias `gwl`) offers the same from the terminal.
+the `gwenlake` command (alias `glk`) offers the same from the terminal.
 
 ## Documentation
 
@@ -246,14 +246,14 @@ OpenAPI description has a method; a route left out on purpose is listed there.
 
 ## Command line
 
-Installing the library adds `gwenlake` (and the shorter `gwl`): the same
+Installing the library adds `gwenlake` (and the shorter `glk`): the same
 resources in noun-verb form, printing tables or, with `--json`, the API's answer
 (reference: [Command line](https://docs.gwenlake.com/atlas/cli)).
 
 ```sh
 gwenlake auth login                                               # sign in through the browser, once
 gwenlake me
-gwenlake projects list
+gwenlake projects list                                            # each with its organization's slug; --organization acme
 gwenlake datasets list --project fleetsight
 gwenlake datasets summary fleetsight.aisdk_positions
 gwenlake sql "SELECT zone, count(*) FROM 'fleetsight.aisstream_positions' GROUP BY 1"

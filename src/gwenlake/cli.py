@@ -1,4 +1,4 @@
-"""The `gwenlake` command (alias `gwl`): the Gwenlake APIs and Gwenlake Atlas
+"""The `gwenlake` command (alias `glk`): the Gwenlake APIs and Gwenlake Atlas
 from a terminal, in the noun-verb form of the SDK resources.
 
     gwenlake [--profile NAME] [--api-key KEY] [--base-url URL] [--json] <resource> <command> [...]
@@ -413,12 +413,34 @@ def projects() -> None:
     """Projects."""
 
 
+def _organization_slugs(s: Session) -> Dict[str, str]:
+    """Organization id -> slug; empty when the organizations cannot be listed."""
+    try:
+        return {o["id"]: o.get("slug") or o.get("alias") or o["id"] for o in s.client.organizations.list()}
+    except Exception:  # the listing is a courtesy: a project is still shown, by its organization's id
+        return {}
+
+
 @projects.command("list")
-@click.option("--organization", default=None, help="Organization id.")
+@click.option("--organization", default=None, help="Organization slug or id.")
 @pass_session
 @click.pass_context
 def projects_list(ctx, s: Session, organization):
-    emit(ctx, s.client.projects.list(organization_id=organization), ("id", "alias", "name", "updated_at"))
+    """The projects, each with the slug of its organization."""
+    slugs: Optional[Dict[str, str]] = None
+    if organization and not organization.startswith("res."):
+        slugs = _organization_slugs(s)
+        ids = [oid for oid, slug in slugs.items() if slug == organization]
+        if not ids:
+            raise click.ClickException(f"no organization '{organization}' (see `gwenlake organizations list`)")
+        organization = ids[0]
+    rows = s.client.projects.list(organization_id=organization)
+    if not s.json:
+        # --json stays what the API answered; the table names the organization
+        if slugs is None:
+            slugs = _organization_slugs(s) if any(r.get("organization_id") for r in rows) else {}
+        rows = [{**r, "organization": slugs.get(r.get("organization_id"), r.get("organization_id"))} for r in rows]
+    emit(ctx, rows, ("id", "alias", "organization", "name", "updated_at"))
 
 
 @projects.command("get")
@@ -1509,7 +1531,7 @@ def organizations() -> None:
 @pass_session
 @click.pass_context
 def organizations_list(ctx, s: Session):
-    emit(ctx, s.client.organizations.list(), ("id", "name", "updated_at"))
+    emit(ctx, s.client.organizations.list(), ("id", "slug", "name", "updated_at"))
 
 
 @organizations.command("members")
