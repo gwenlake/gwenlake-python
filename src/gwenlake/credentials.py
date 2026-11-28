@@ -1,13 +1,14 @@
 import os
 import configparser
 import threading
+import time
 import logging
 import httpx
 from typing import Any, List, Optional, Dict
 from dataclasses import dataclass, field
 
 from gwenlake.constants import TENANT_NAME
-from gwenlake.flow import ClientOAuthFlowProvider
+from gwenlake.flow import ClientOAuthFlowProvider, DeviceOAuthFlow
 from gwenlake.token import OAuthToken, OAuthTokenResponse
 
 
@@ -41,9 +42,21 @@ class Credentials:
         scopes: Optional[List[str]] = None,
         should_refresh: bool = True,
         base_url: Optional[str] = None,
+        refresh_token: Optional[str] = None,
+        authority: Optional[str] = None,
+        expires_at: Optional[float] = None,
+        profile: Optional[str] = None,
     ):
         
         self._token = OAuthToken(token=OAuthTokenResponse.from_token(token)) if token else None
+        # A user's session (`gwenlake login`): `refresh_token` renews the access
+        # token (`token`, good until `expires_at`), and what it becomes is
+        # written back to `profile` so the next process starts from it.
+        self._refresh_token = refresh_token
+        self._expires_at = float(expires_at or 0)
+        self._profile = profile
+        self._login_lock = threading.Lock()
+        self._login_flow = DeviceOAuthFlow(authority=authority, client_id=client_id) if refresh_token else None
         self._hostname = hostname
         #: The API endpoint these credentials are for, when the profile names
         #: one (a tenant deployed on its own host); `None` means the default.
@@ -94,7 +107,8 @@ class Credentials:
     @property
     def is_configured(self) -> bool:
         """True when these credentials can produce a token (static token or OAuth2)."""
-        return self._token is not None or self._server_oauth_flow_provider is not None
+        return (self._token is not None or self._server_oauth_flow_provider is not None
+                or self._login_flow is not None)
 
     def sign_out(self) -> SignOutResponse:
         self._revoke_token()
@@ -103,6 +117,12 @@ class Credentials:
         return SignOutResponse()
 
     def get_token(self) -> OAuthToken:
+        if self._login_flow is not None:
+            with self._login_lock:
+                if self._token is None or time.time() > self._expires_at - 30:
+                    self._refresh_session()
+            return self._token
+
         if self._token is None and self._server_oauth_flow_provider:
             self._token = self._server_oauth_flow_provider.get_token(self._get_oauth_client())
 
@@ -110,6 +130,17 @@ class Credentials:
                 self._start_auto_refresh()
 
         return self._token
+
+    def _refresh_session(self) -> None:
+        data = self._login_flow.refresh(self._refresh_token)
+        self._token = OAuthToken(token=OAuthTokenResponse(token_response=data))
+        self._expires_at = time.time() + float(data.get("expires_in") or 60)
+        self._refresh_token = data.get("refresh_token") or self._refresh_token
+        if self._profile:
+            try:
+                write_profile(self._profile, session_values(data, self._refresh_token))
+            except OSError as e:  # a read-only home: the session still works, a refresh at a time
+                logger.debug("Could not save the session of profile '%s': %s", self._profile, e)
 
     def _revoke_token(self) -> None:
         if self._token and self._server_oauth_flow_provider:
@@ -189,6 +220,24 @@ class Credentials:
         if scopes:
             scopes = [s.strip() for s in scopes.split(",") if s.strip()]
 
+        # A session opened by `gwenlake login` wins over the profile's API key
+        # for as long as it is there (`gwenlake logout` removes it).
+        if info.get("refresh_token"):
+            try:
+                expires_at = float(info.get("expires_at") or 0)
+            except ValueError:
+                expires_at = 0
+            return cls(
+                token=info.get("access_token") or None,
+                expires_at=expires_at,
+                refresh_token=info.get("refresh_token"),
+                authority=info.get("authority") or None,
+                # beside a client_secret, client_id is the one of client credentials
+                client_id=(info.get("client_id") or None) if not info.get("client_secret") else None,
+                base_url=base_url,
+                profile=profile,
+            )
+
         return cls(
             token=info.get("token"),
             hostname=hostname,
@@ -200,3 +249,39 @@ class Credentials:
             client_secret=info.get("client_secret"),
             scopes=scopes,
         )
+
+
+#: What a session adds to a profile, and `gwenlake logout` takes away.
+SESSION_KEYS = ("refresh_token", "access_token", "expires_at")
+
+
+def session_values(token_response: Dict[str, Any], refresh_token: Optional[str] = None) -> Dict[str, str]:
+    """The profile keys of a session, from a token endpoint's answer."""
+    return {
+        "refresh_token": token_response.get("refresh_token") or refresh_token or "",
+        "access_token": token_response["access_token"],
+        "expires_at": str(int(time.time() + float(token_response.get("expires_in") or 60))),
+    }
+
+
+def write_profile(name: str, values: Optional[Dict[str, Optional[str]]] = None, remove: tuple = ()) -> str:
+    """Set (and remove) keys of a profile of the credentials file, created
+    readable by its owner only; `None` values are left as they are. The path."""
+    path = Credentials._default_config_path()
+    parser = configparser.ConfigParser()
+    parser.read(path)
+    if not parser.has_section(name):
+        parser.add_section(name)
+    for key in remove:
+        parser.remove_option(name, key)
+    for key, value in (values or {}).items():
+        if value is not None:
+            parser[name][key] = value
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as handle:
+        parser.write(handle)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:  # pragma: no cover - Windows
+        pass
+    return path

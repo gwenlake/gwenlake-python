@@ -48,6 +48,27 @@ client = Gwenlake(profile="myteam")
 The `~/.gwenlake/credentials` file is an INI file with one section per profile,
 holding either a static `token` (API key) or OAuth2 `client_id` / `client_secret`.
 
+### Signing in through the browser
+
+Instead of an API key, a user can sign in from the terminal:
+
+```sh
+gwenlake login              # opens the browser; the session goes to the default profile
+gwenlake whoami             # who the session (or the key) belongs to
+gwenlake logout             # ends the session and forgets it
+gwenlake login --profile acme --base-url acme   # a session per platform
+gwenlake login --no-browser                     # a remote shell: only prints the address
+```
+
+`login` runs the OAuth2 device flow (with PKCE): it prints an address and a
+code, opens the address, and waits for the sign-in to be approved. The session
+(a refresh token and the current access token) is kept in the profile and
+renewed by itself, and `Gwenlake()` / `Gwenlake(profile="acme")` use it like any
+other profile. In a profile that also holds an API key the session wins until
+`gwenlake logout`; `GWENLAKE_API_KEY` still comes before the default profile.
+A platform with its own identity provider is named with `--authority` (the
+OpenID issuer) and `--client-id`, both remembered by the profile.
+
 ## Projects
 
 ```python

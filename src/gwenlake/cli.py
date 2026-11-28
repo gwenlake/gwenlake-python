@@ -5,7 +5,9 @@ from a terminal, in the noun-verb form of the SDK resources.
 
 Credentials come, in order, from `--api-key`, `--profile` (a section of
 `~/.gwenlake/credentials`), `GWENLAKE_API_KEY` (a `.env` of the current
-directory is read first), then the `default` profile. The API endpoint is
+directory is read first), then the `default` profile. `gwenlake login` signs
+a user in through the browser and keeps the session in a profile, in place of
+an API key (`gwenlake logout` ends it, `gwenlake whoami` says who). The API endpoint is
 `--base-url`, else `GWENLAKE_BASE_URL`, else the profile's `base_url` or
 `host`, else `https://atlas.gwenlake.com/api/v1`. A tenant is reached by its
 name (`acme` is `https://acme.gwenlakeatlas.com/api/v1`) or by its URL
@@ -133,7 +135,7 @@ def make_client(*, profile: Optional[str] = None, api_key: Optional[str] = None,
     try:
         return Gwenlake(profile=profile, api_key=api_key, base_url=base_url)
     except GwenlakeException as exc:
-        raise click.ClickException(f"{exc} (set GWENLAKE_API_KEY, pass --api-key, or create a profile: gwenlake config set-profile)")
+        raise click.ClickException(f"{exc} (sign in with `gwenlake login`, or set GWENLAKE_API_KEY, pass --api-key, or create a profile: gwenlake config set-profile)")
 
 
 pass_session = click.make_pass_decorator(Session)
@@ -188,6 +190,87 @@ def me(ctx: click.Context, s: Session) -> None:
     emit(ctx, s.client.users.me())
 
 
+main.add_command(me, "whoami")
+
+
+@main.command()
+@click.option("--no-browser", is_flag=True, help="Only print the address to open (a remote shell, a container).")
+@click.option("--authority", default=None, envvar="GWENLAKE_AUTH_URL",
+              help="OpenID issuer to sign in at, when the platform has its own (default: the profile's, else Gwenlake's).")
+@click.option("--client-id", default=None, envvar="GWENLAKE_AUTH_CLIENT_ID", help="OAuth client of the command line there.")
+@pass_session
+def login(s: Session, no_browser: bool, authority: Optional[str], client_id: Optional[str]) -> None:
+    """Sign in through the browser; the session replaces an API key.
+
+    The session is kept in the profile (`--profile`, else `default`) of
+    ~/.gwenlake/credentials and renewed by itself. With --base-url, the
+    profile also remembers the platform it is for."""
+    import webbrowser
+
+    from gwenlake.client import normalise_base_url
+    from gwenlake.credentials import session_values, write_profile
+    from gwenlake.flow import DeviceOAuthFlow
+
+    profile = s.profile or "default"
+    parser = configparser.ConfigParser()
+    parser.read(Credentials._default_config_path())
+    known = parser[profile] if parser.has_section(profile) else {}
+    # a profile holding client credentials has a client_id of another kind
+    reuse_client = known.get("client_id") if not known.get("client_secret") else None
+    flow = DeviceOAuthFlow(authority=authority or known.get("authority"), client_id=client_id or reuse_client)
+
+    device = flow.start()
+    url = device.get("verification_uri_complete") or device["verification_uri"]
+    click.echo(f"To sign in, open:\n\n    {url}\n\nand check that the page shows the code {device['user_code']}.", err=True)
+    if not no_browser:
+        try:
+            webbrowser.open(url)
+        except Exception:  # no browser here: the address is printed
+            pass
+    click.echo("Waiting for the sign-in to be approved...", err=True)
+    tokens = flow.wait(device)
+    if not tokens.get("refresh_token"):
+        raise click.ClickException("the sign-in server gave no refresh token: the session could not be kept")
+
+    values: Dict[str, Optional[str]] = dict(session_values(tokens))
+    # kept only when they are not the defaults, so a default can change
+    values["authority"] = authority
+    values["client_id"] = client_id
+    if s.base_url:
+        values["base_url"] = normalise_base_url(s.base_url)
+    path = write_profile(profile, values)
+
+    try:
+        user = make_client(profile=profile, base_url=s.base_url).users.me()
+    except Exception as exc:
+        raise click.ClickException(f"signed in, and the session is in profile '{profile}' of {path}, "
+                                   f"but the API did not accept it: {exc}")
+    who = (user.get("email") or user.get("id") or "") if isinstance(user, dict) else ""
+    click.echo(f"Signed in{' as ' + who if who else ''} (profile '{profile}' of {path}).")
+    if not s.profile and os.environ.get("GWENLAKE_API_KEY"):
+        click.echo("note: GWENLAKE_API_KEY is set and comes before the default profile; "
+                   "unset it, or pass --profile default, to use this session.", err=True)
+
+
+@main.command()
+@pass_session
+def logout(s: Session) -> None:
+    """End the session of `gwenlake login` and forget it."""
+    from gwenlake.credentials import SESSION_KEYS, write_profile
+    from gwenlake.flow import DeviceOAuthFlow
+
+    profile = s.profile or "default"
+    parser = configparser.ConfigParser()
+    parser.read(Credentials._default_config_path())
+    info = parser[profile] if parser.has_section(profile) else {}
+    if not info.get("refresh_token"):
+        raise click.ClickException(f"profile '{profile}' holds no session")
+    client_id = info.get("client_id") if not info.get("client_secret") else None
+    revoked = DeviceOAuthFlow(authority=info.get("authority"), client_id=client_id).revoke(info["refresh_token"])
+    write_profile(profile, remove=SESSION_KEYS)
+    click.echo(f"Signed out of profile '{profile}'" + ("" if revoked else " (the sign-in server could not be told: the session ends there by itself)"))
+
+
 @main.group()
 def config() -> None:
     """The credentials file (~/.gwenlake/credentials) and its profiles."""
@@ -231,7 +314,7 @@ def config_list(ctx: click.Context, s: Session) -> None:
     for section in parser.sections():
         info = parser[section]
         token = info.get("token") or ""
-        rows.append({"profile": section, "auth": "token" if token else ("oauth" if info.get("client_id") else "none"),
+        rows.append({"profile": section, "auth": "login" if info.get("refresh_token") else "token" if token else ("oauth" if info.get("client_secret") else "none"),
                      "token": (token[:6] + "..." + token[-4:]) if len(token) > 12 else ("***" if token else ""),
                      "base_url": info.get("base_url") or info.get("endpoint") or info.get("host") or "",
                      "hostname": info.get("hostname") or ""})

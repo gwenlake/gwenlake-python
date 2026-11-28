@@ -39,3 +39,13 @@ KNOWN_ENDPOINTS = {
 
 #: What a client uses when nothing names an endpoint.
 DEFAULT_BASE_URL = GWENLAKE_ATLAS_URL
+
+# ---------------------------------------------------------------------------
+# Signing in from a terminal (`gwenlake login`)
+# ---------------------------------------------------------------------------
+
+#: The OpenID issuer users sign in at: the realm of the Atlas web application.
+GWENLAKE_AUTH_URL = "https://auth.gwenlake.com/realms/gwenlake"
+
+#: The public OAuth client of the command line (device authorization grant, PKCE).
+GWENLAKE_CLI_CLIENT_ID = "gwenlake-cli"
