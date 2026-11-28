@@ -1,4 +1,4 @@
-"""`gwenlake login`: the device flow against a scripted OAuth server, the
+"""`gwenlake auth login`: the device flow against a scripted OAuth server, the
 session kept in a profile, renewed when the access token runs out."""
 
 import configparser
@@ -65,7 +65,9 @@ def profile(auth, name="default"):
 def test_login_keeps_the_session_in_the_profile(auth, monkeypatch):
     seen = {}
     monkeypatch.setattr(cli, "make_client", lambda **kw: seen.update(kw) or fake_client(FakeApi({("GET", "/users/me"): {"email": "ada@example.com"}})))
-    result = CliRunner().invoke(cli.main, ["login", "--base-url", "acme"])
+    monkeypatch.setattr(cli, "probe_endpoint", lambda url, token: "https://acme.gwenlakeatlas.com/api/v1" if url == "acme" else None)
+    assert CliRunner().invoke(cli.main, ["auth", "login", "--host", "nowhere.example"]).exit_code != 0 and not auth.calls
+    result = CliRunner().invoke(cli.main, ["auth", "login", "--host", "acme"])
     assert result.exit_code == 0, result.output
     assert "ABCD-EFGH" in result.output and "Signed in as ada@example.com" in result.output
     assert ("browser", "https://auth.test/device?user_code=ABCD-EFGH") in auth.calls
@@ -73,14 +75,14 @@ def test_login_keeps_the_session_in_the_profile(auth, monkeypatch):
     saved = profile(auth)
     assert saved["refresh_token"] == "refresh-1" and saved["access_token"] == "access-0"
     assert saved["base_url"] == "https://acme.gwenlakeatlas.com/api/v1" and "authority" not in saved
-    assert seen["profile"] == "default"
+    assert seen == {"profile": "default", "base_url": "https://acme.gwenlakeatlas.com/api/v1"}
     assert (auth.path.stat().st_mode & 0o777) == 0o600
     assert "login" in CliRunner().invoke(cli.main, ["config", "list"]).output
 
 
 def test_no_browser_only_prints_the_address(auth, monkeypatch):
     monkeypatch.setattr(cli, "make_client", lambda **kw: fake_client(FakeApi({("GET", "/users/me"): {"email": "x"}})))
-    result = CliRunner().invoke(cli.main, ["login", "--no-browser", "-p", "work", "--authority", "https://sso.acme.example/realms/acme"])
+    result = CliRunner().invoke(cli.main, ["auth", "login", "--no-browser", "-p", "work", "--authority", "https://sso.acme.example/realms/acme"])
     assert result.exit_code == 0, result.output
     assert not [c for c in auth.calls if c[0] == "browser"]
     assert auth.calls[0][0] == "/realms/acme/protocol/openid-connect/auth/device"
@@ -102,18 +104,18 @@ def test_the_session_is_used_then_renewed(auth):
 def test_an_ended_session_says_to_login_again(auth):
     auth.path.write_text("[default]\nrefresh_token = refresh-1\n")
     auth.valid = False
-    with pytest.raises(GwenlakeException, match="gwenlake login"):
+    with pytest.raises(GwenlakeException, match="gwenlake auth login"):
         Credentials.from_profile("default").get_token()
 
 
 def test_logout_forgets_the_session_and_keeps_the_rest(auth):
     auth.path.write_text("[default]\ntoken = sk-key\nbase_url = https://acme.gwenlakeatlas.com/api/v1\nrefresh_token = refresh-1\naccess_token = a\nexpires_at = 1\n")
-    result = CliRunner().invoke(cli.main, ["logout"])
+    result = CliRunner().invoke(cli.main, ["auth", "logout"])
     assert result.exit_code == 0, result.output
     assert auth.calls[-1][0].endswith("/revoke") and auth.calls[-1][1]["token"] == "refresh-1"
     assert profile(auth) == {"token": "sk-key", "base_url": "https://acme.gwenlakeatlas.com/api/v1"}
     assert Credentials.from_profile("default").get_token().access_token == "sk-key"
-    assert CliRunner().invoke(cli.main, ["logout"]).exit_code != 0
+    assert CliRunner().invoke(cli.main, ["auth", "logout"]).exit_code != 0
 
 
 def test_whoami_is_me(monkeypatch):

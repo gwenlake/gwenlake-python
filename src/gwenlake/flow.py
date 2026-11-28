@@ -158,7 +158,7 @@ class DeviceOAuthFlow:
         if response.status_code != 200:
             error = self._error(response)
             raise GwenlakeException(f"the session has expired or was revoked "
-                                    f"({error.get('error_description') or error.get('error')}): run `gwenlake login`")
+                                    f"({error.get('error_description') or error.get('error')}): run `gwenlake auth login`")
         return response.json()
 
     def revoke(self, refresh_token: str) -> bool:

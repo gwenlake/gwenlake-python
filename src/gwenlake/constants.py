@@ -41,7 +41,7 @@ KNOWN_ENDPOINTS = {
 DEFAULT_BASE_URL = GWENLAKE_ATLAS_URL
 
 # ---------------------------------------------------------------------------
-# Signing in from a terminal (`gwenlake login`)
+# Signing in from a terminal (`gwenlake auth login`)
 # ---------------------------------------------------------------------------
 
 #: The OpenID issuer users sign in at: the realm of the Atlas web application.

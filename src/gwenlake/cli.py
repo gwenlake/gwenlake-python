@@ -5,9 +5,9 @@ from a terminal, in the noun-verb form of the SDK resources.
 
 Credentials come, in order, from `--api-key`, `--profile` (a section of
 `~/.gwenlake/credentials`), `GWENLAKE_API_KEY` (a `.env` of the current
-directory is read first), then the `default` profile. `gwenlake login` signs
+directory is read first), then the `default` profile. `gwenlake auth login` signs
 a user in through the browser and keeps the session in a profile, in place of
-an API key (`gwenlake logout` ends it, `gwenlake whoami` says who). The API endpoint is
+an API key (`gwenlake auth logout` ends it, `gwenlake whoami` says who). The API endpoint is
 `--base-url`, else `GWENLAKE_BASE_URL`, else the profile's `base_url` or
 `host`, else `https://atlas.gwenlake.com/api/v1`. A tenant is reached by its
 name (`acme` is `https://acme.gwenlakeatlas.com/api/v1`) or by its URL
@@ -135,7 +135,7 @@ def make_client(*, profile: Optional[str] = None, api_key: Optional[str] = None,
     try:
         return Gwenlake(profile=profile, api_key=api_key, base_url=base_url)
     except GwenlakeException as exc:
-        raise click.ClickException(f"{exc} (sign in with `gwenlake login`, or set GWENLAKE_API_KEY, pass --api-key, or create a profile: gwenlake config set-profile)")
+        raise click.ClickException(f"{exc} (sign in with `gwenlake auth login`, or set GWENLAKE_API_KEY, pass --api-key, or create a profile: gwenlake config set-profile)")
 
 
 pass_session = click.make_pass_decorator(Session)
@@ -193,18 +193,24 @@ def me(ctx: click.Context, s: Session) -> None:
 main.add_command(me, "whoami")
 
 
-@main.command()
+@main.group()
+def auth() -> None:
+    """Sign in through the browser instead of using an API key."""
+
+
+@auth.command("login")
+@click.option("--host", default=None, help="The platform to sign in to, when it is not the default: a tenant's name (acme), a host (atlas.acme.example) or a URL. Remembered by the profile.")
 @click.option("--no-browser", is_flag=True, help="Only print the address to open (a remote shell, a container).")
 @click.option("--authority", default=None, envvar="GWENLAKE_AUTH_URL",
               help="OpenID issuer to sign in at, when the platform has its own (default: the profile's, else Gwenlake's).")
 @click.option("--client-id", default=None, envvar="GWENLAKE_AUTH_CLIENT_ID", help="OAuth client of the command line there.")
 @pass_session
-def login(s: Session, no_browser: bool, authority: Optional[str], client_id: Optional[str]) -> None:
+def auth_login(s: Session, host: Optional[str], no_browser: bool, authority: Optional[str], client_id: Optional[str]) -> None:
     """Sign in through the browser; the session replaces an API key.
 
     The session is kept in the profile (`--profile`, else `default`) of
-    ~/.gwenlake/credentials and renewed by itself. With --base-url, the
-    profile also remembers the platform it is for."""
+    ~/.gwenlake/credentials and renewed by itself. With --host, the profile
+    also remembers the platform it is for."""
     import webbrowser
 
     from gwenlake.client import normalise_base_url
@@ -212,6 +218,13 @@ def login(s: Session, no_browser: bool, authority: Optional[str], client_id: Opt
     from gwenlake.flow import DeviceOAuthFlow
 
     profile = s.profile or "default"
+    host = host or s.base_url
+    base_url = None
+    if host:
+        # as `config set-profile --base-url`: which prefix the host serves the API at
+        base_url = probe_endpoint(host, None)
+        if base_url is None:
+            raise click.ClickException(f"no API found at {normalise_base_url(host)} (tried /v1 and /api/v1); check --host")
     parser = configparser.ConfigParser()
     parser.read(Credentials._default_config_path())
     known = parser[profile] if parser.has_section(profile) else {}
@@ -236,12 +249,11 @@ def login(s: Session, no_browser: bool, authority: Optional[str], client_id: Opt
     # kept only when they are not the defaults, so a default can change
     values["authority"] = authority
     values["client_id"] = client_id
-    if s.base_url:
-        values["base_url"] = normalise_base_url(s.base_url)
+    values["base_url"] = base_url
     path = write_profile(profile, values)
 
     try:
-        user = make_client(profile=profile, base_url=s.base_url).users.me()
+        user = make_client(profile=profile, base_url=base_url).users.me()
     except Exception as exc:
         raise click.ClickException(f"signed in, and the session is in profile '{profile}' of {path}, "
                                    f"but the API did not accept it: {exc}")
@@ -252,10 +264,10 @@ def login(s: Session, no_browser: bool, authority: Optional[str], client_id: Opt
                    "unset it, or pass --profile default, to use this session.", err=True)
 
 
-@main.command()
+@auth.command("logout")
 @pass_session
-def logout(s: Session) -> None:
-    """End the session of `gwenlake login` and forget it."""
+def auth_logout(s: Session) -> None:
+    """End the session of `gwenlake auth login` and forget it."""
     from gwenlake.credentials import SESSION_KEYS, write_profile
     from gwenlake.flow import DeviceOAuthFlow
 

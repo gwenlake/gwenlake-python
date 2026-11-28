@@ -49,7 +49,7 @@ class Credentials:
     ):
         
         self._token = OAuthToken(token=OAuthTokenResponse.from_token(token)) if token else None
-        # A user's session (`gwenlake login`): `refresh_token` renews the access
+        # A user's session (`gwenlake auth login`): `refresh_token` renews the access
         # token (`token`, good until `expires_at`), and what it becomes is
         # written back to `profile` so the next process starts from it.
         self._refresh_token = refresh_token
@@ -220,8 +220,8 @@ class Credentials:
         if scopes:
             scopes = [s.strip() for s in scopes.split(",") if s.strip()]
 
-        # A session opened by `gwenlake login` wins over the profile's API key
-        # for as long as it is there (`gwenlake logout` removes it).
+        # A session opened by `gwenlake auth login` wins over the profile's API key
+        # for as long as it is there (`gwenlake auth logout` removes it).
         if info.get("refresh_token"):
             try:
                 expires_at = float(info.get("expires_at") or 0)
@@ -251,7 +251,7 @@ class Credentials:
         )
 
 
-#: What a session adds to a profile, and `gwenlake logout` takes away.
+#: What a session adds to a profile, and `gwenlake auth logout` takes away.
 SESSION_KEYS = ("refresh_token", "access_token", "expires_at")
 
 
