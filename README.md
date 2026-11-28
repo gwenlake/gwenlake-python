@@ -7,6 +7,18 @@ transforms, builds, schedules, lineage, repositories, models, agents. One
 `Gwenlake` client wraps every resource behind one authenticated transport, and
 the `gwenlake` command (alias `gwl`) offers the same from the terminal.
 
+## Documentation
+
+The full documentation is at **[docs.gwenlake.com/atlas](https://docs.gwenlake.com/atlas)**:
+
+- [Quickstart](https://docs.gwenlake.com/atlas/quickstart): install, sign in, a first query
+- [Authentication](https://docs.gwenlake.com/atlas/authentication): signing in from the terminal, API keys, profiles, OAuth2 clients
+- [Command line](https://docs.gwenlake.com/atlas/cli): the `gwenlake` command, its resources and endpoints
+- [API reference](https://docs.gwenlake.com/atlas/api-reference/introduction): the REST API behind the library
+- [Changelog](https://docs.gwenlake.com/atlas/changelog): what changed in the platform and the library
+
+This README is a tour of the library; the guides there go further on each resource.
+
 ## Installation
 
 ```sh
@@ -46,7 +58,8 @@ client = Gwenlake(profile="myteam")
 ```
 
 The `~/.gwenlake/credentials` file is an INI file with one section per profile,
-holding either a static `token` (API key) or OAuth2 `client_id` / `client_secret`.
+holding a static `token` (API key), OAuth2 `client_id` / `client_secret`, or the
+session of `gwenlake auth login` (below).
 
 ### Signing in through the browser
 
@@ -56,19 +69,58 @@ Instead of an API key, a user can sign in from the terminal:
 gwenlake auth login         # opens the browser; the session goes to the default profile
 gwenlake whoami             # who the session (or the key) belongs to
 gwenlake auth logout        # ends the session and forgets it
-gwenlake auth login --host acme --profile acme  # another platform, in its own profile
-gwenlake auth login --no-browser                # a remote shell: only prints the address
 ```
 
 `auth login` runs the OAuth2 device flow (with PKCE): it prints an address and a
-code, opens the address, and waits for the sign-in to be approved. The session
-(a refresh token and the current access token) is kept in the profile and
-renewed by itself, and `Gwenlake()` / `Gwenlake(profile="acme")` use it like any
-other profile. In a profile that also holds an API key the session wins until
-`gwenlake auth logout`; `GWENLAKE_API_KEY` still comes before the default profile.
-`--host` is the platform to sign in to when it is not the default (a tenant's
-name, a host or a URL), remembered by the profile. A platform with its own identity provider is named with `--authority` (the
-OpenID issuer) and `--client-id`, both remembered by the profile.
+code, opens the address in the browser, and waits for the sign-in to be
+approved there (check that the page shows the same code). It then says who is
+signed in:
+
+```text
+To sign in, open:
+
+    https://auth.gwenlake.com/realms/gwenlake/device?user_code=WDJB-MJHT
+
+and check that the page shows the code WDJB-MJHT.
+Waiting for the sign-in to be approved...
+Signed in as jane@acme.example (profile 'default' of /home/jane/.gwenlake/credentials).
+```
+
+The session (a refresh token and the current access token) is kept in the
+profile and renewed by itself, so there is nothing to export and nothing that
+expires while it is used. The library reads it like any other profile:
+
+```python
+client = Gwenlake()                 # the session of the default profile
+client = Gwenlake(profile="acme")   # the one of `gwenlake auth login --profile acme`
+```
+
+| Option | |
+| --- | --- |
+| `--profile NAME` | the profile that keeps the session (default: `default`) |
+| `--host NAME` | the platform to sign in to when it is not the default: a tenant's name (`acme`), a host or a URL; remembered by the profile |
+| `--no-browser` | only print the address — a remote shell, a container: open it on any device |
+| `--authority URL`, `--client-id ID` | a platform with its own identity provider: its OpenID issuer and the OAuth client of the command line there (also `GWENLAKE_AUTH_URL`, `GWENLAKE_AUTH_CLIENT_ID`); remembered by the profile |
+
+```sh
+gwenlake auth login --host acme --profile acme  # another platform, in its own profile
+gwenlake --profile acme datasets list
+gwenlake auth login --no-browser                # a remote shell: only prints the address
+gwenlake auth logout --profile acme
+```
+
+Which credentials win:
+
+- in a profile that also holds an API key (`token`), the session wins until
+  `gwenlake auth logout`, which revokes the session and leaves the key;
+- `GWENLAKE_API_KEY` still comes before the `default` profile: unset it, or pass
+  `--profile default`, to use the session (`auth login` says so when it is set);
+- `gwenlake config list` shows `login` in the `auth` column of a profile holding
+  a session.
+
+A session is a person's. A service, a scheduled job or CI should keep using an
+API key or an OAuth2 client. More in the documentation:
+[Authentication](https://docs.gwenlake.com/atlas/authentication#signing-in-from-the-terminal).
 
 ## Projects
 
@@ -195,9 +247,11 @@ OpenAPI description has a method; a route left out on purpose is listed there.
 ## Command line
 
 Installing the library adds `gwenlake` (and the shorter `gwl`): the same
-resources in noun-verb form, printing tables or, with `--json`, the API's answer.
+resources in noun-verb form, printing tables or, with `--json`, the API's answer
+(reference: [Command line](https://docs.gwenlake.com/atlas/cli)).
 
 ```sh
+gwenlake auth login                                               # sign in through the browser, once
 gwenlake me
 gwenlake projects list
 gwenlake datasets list --project fleetsight
@@ -233,7 +287,8 @@ EOF
 
 Credentials: `--api-key`, `--profile NAME` (a section of `~/.gwenlake/credentials`),
 `GWENLAKE_API_KEY` (a `.env` in the current directory is read), or the `default`
-profile.
+profile. A profile holds an API key or the session of `gwenlake auth login`
+(see [Signing in through the browser](#signing-in-through-the-browser)).
 
 ## Endpoints
 
