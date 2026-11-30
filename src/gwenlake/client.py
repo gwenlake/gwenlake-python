@@ -395,24 +395,30 @@ def _resolve_base_url(base_url: Optional[str] = None, credentials: Optional[Cred
     return normalise_base_url(chosen)
 
 
-def _resolve_organization(organization: Optional[str] = None) -> Optional[str]:
-    """The organization the client confines itself to: the explicit
-    `organization`, else `GWENLAKE_ORGANIZATION`. `None` — or an explicit
-    empty string, which sets the variable aside — is no confinement of its
-    own: the credentials reach what they reach (a session of `gwenlake auth
-    login` is bound to its organization by the platform, a key to its
-    project). Sent as `X-Gwenlake-Organization`, which only narrows."""
+def _resolve_organization(organization: Optional[str] = None, credentials: Optional[Credentials] = None) -> Optional[str]:
+    """The organization the client names with every request
+    (`X-Gwenlake-Organization`): the explicit `organization`, else
+    `GWENLAKE_ORGANIZATION`, else the one the profile says its session is for.
+    `None` — or an explicit empty string, which sets the others aside — names
+    none. The header only narrows, and never moves a session: one that is
+    bound to another organization refuses the request, which is how a profile
+    saying one thing and its session another is caught."""
     if organization is not None:
         return organization.strip() or None
-    return (os.environ.get("GWENLAKE_ORGANIZATION") or "").strip() or None
+    chosen = (os.environ.get("GWENLAKE_ORGANIZATION")
+              or (getattr(credentials, "organization", None) if credentials is not None else None))
+    return (chosen or "").strip() or None
 
 
-def _resolve_project(project: Optional[str] = None) -> Optional[str]:
-    """The project the client confines itself to, resolved like the
-    organization: the explicit `project`, else `GWENLAKE_PROJECT`."""
+def _resolve_project(project: Optional[str] = None, credentials: Optional[Credentials] = None) -> Optional[str]:
+    """The project the client names with every request, resolved like the
+    organization: the explicit `project`, else `GWENLAKE_PROJECT`, else the
+    one the profile says its session is for."""
     if project is not None:
         return project.strip() or None
-    return (os.environ.get("GWENLAKE_PROJECT") or "").strip() or None
+    chosen = (os.environ.get("GWENLAKE_PROJECT")
+              or (getattr(credentials, "project", None) if credentials is not None else None))
+    return (chosen or "").strip() or None
 
 
 def _resolve_user_token(user_token: Optional[str] = None) -> Optional[str]:
@@ -490,8 +496,8 @@ class Gwenlake:
             else _resolve_credentials(api_key=api_key, credentials=credentials, profile=profile)
         )
         self._base_url = _resolve_base_url(base_url, self._credentials)
-        self._organization = _resolve_organization(organization)
-        self._project = _resolve_project(project)
+        self._organization = _resolve_organization(organization, self._credentials)
+        self._project = _resolve_project(project, self._credentials)
         self._client = ApiClient(
             base_url=self._base_url,
             credentials=self._credentials,
@@ -563,8 +569,8 @@ class AsyncGwenlake:
             else _resolve_credentials(api_key=api_key, credentials=credentials, profile=profile)
         )
         self._base_url = _resolve_base_url(base_url, self._credentials)
-        self._organization = _resolve_organization(organization)
-        self._project = _resolve_project(project)
+        self._organization = _resolve_organization(organization, self._credentials)
+        self._project = _resolve_project(project, self._credentials)
         self._client = AsyncApiClient(
             base_url=self._base_url,
             credentials=self._credentials,

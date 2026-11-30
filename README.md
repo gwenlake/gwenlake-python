@@ -125,7 +125,10 @@ organization = acme
 
 The organization is part of the session, not of the request: whatever a
 command sends, that token answers for `acme` and nothing else, and a copy of
-the file gives no more. `--project` keeps it to one project of the
+the file gives no more. The `organization` line is there to be read, and to
+be checked: a profile whose line names another organization than its session
+is refused (`403 This session is for another organization…`) rather than
+answered for the wrong one. To change organization, sign in again. `--project` keeps it to one project of the
 organization. A session lasts 30 days, then `auth login` again; to work in
 another organization, sign in again or keep one profile per organization.
 

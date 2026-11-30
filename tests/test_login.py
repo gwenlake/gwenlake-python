@@ -250,9 +250,13 @@ def test_the_client_sends_the_organization_and_project_it_is_told(auth, monkeypa
 
     monkeypatch.delenv("GWENLAKE_ORGANIZATION", raising=False)
     monkeypatch.delenv("GWENLAKE_PROJECT", raising=False)
-    # the names a profile keeps beside its credential are not what confines it: nothing is sent for them
+    # beside an API key, the two names mean nothing and nothing is sent for them
     write_profile("default", {"token": "sk_test", "organization": "acme", "project": "sales"})
     assert sent(Gwenlake(profile="default")) == (None, None)
+    # beside a session they are sent, so that the platform checks they are the session's
+    write_profile("work", {"session_token": "gs_secret", "organization": "acme", "project": "sales"})
+    assert sent(Gwenlake(profile="work")) == ("acme", "sales")
+    assert sent(Gwenlake(profile="work", organization="", project="")) == (None, None)
     assert sent(Gwenlake(profile="default", organization="globex", project="ops")) == ("globex", "ops")
     monkeypatch.setenv("GWENLAKE_ORGANIZATION", "initech")
     monkeypatch.setenv("GWENLAKE_PROJECT", "ops")

@@ -45,7 +45,19 @@ class Credentials:
         base_url: Optional[str] = None,
         profile: Optional[str] = None,
         session_expires_at: Optional[float] = None,
+        organization: Optional[str] = None,
+        project: Optional[str] = None,
     ):
+
+        #: The organization (and project) the profile says its session is for.
+        #: The session is bound to them by the platform, so these decide
+        #: nothing — but they are sent with every request
+        #: (`X-Gwenlake-Organization`, `X-Gwenlake-Project`) and the platform
+        #: refuses a request whose profile names something else than its
+        #: session: a file edited by hand, or left behind by another session,
+        #: says so instead of quietly answering for another organization.
+        self.organization = organization
+        self.project = project
 
         # When `token` is a session `gwenlake auth login` opened for one
         # organization (`gs_...`): nothing renews it, so past this instant the
@@ -207,15 +219,19 @@ class Credentials:
 
         # A session opened by `gwenlake auth login` wins over the profile's API key
         # for as long as it is there (`gwenlake auth logout` removes it). It is
-        # bound to its organization by the platform: the `organization` and
-        # `project` beside it are for whoever reads the file, and are not sent.
+        # bound to its organization by the platform; the `organization` and
+        # `project` beside it are sent along so that the platform checks they
+        # are the session's (see `Credentials.organization`). Only here: beside
+        # an API key those two keys mean nothing, and are left alone.
         if info.get("session_token"):
             try:
                 session_expires_at = float(info.get("session_expires_at") or 0)
             except ValueError:
                 session_expires_at = 0
             return cls(token=info.get("session_token"), base_url=base_url, profile=profile,
-                       session_expires_at=session_expires_at)
+                       session_expires_at=session_expires_at,
+                       organization=(info.get("organization") or "").strip() or None,
+                       project=(info.get("project") or "").strip() or None)
 
         # (`refresh_token` / `access_token`, the sign-in itself as `auth login`
         # kept it before sessions, are no longer read: that token was good for
