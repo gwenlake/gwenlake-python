@@ -83,12 +83,11 @@ To sign in, open:
 
 and check that the page shows the code WDJB-MJHT.
 Waiting for the sign-in to be approved...
-Signed in as jane@acme.example, in organization acme (profile 'default' of /home/jane/.gwenlake/credentials).
+Signed in as jane@acme.example (profile 'default' of /home/jane/.gwenlake/credentials).
 ```
 
-The session is kept in the profile, so there is nothing to export; it lasts 30
-days, after which you sign in again. The library reads it like any other
-profile:
+The session is kept in the profile, so there is nothing to export, and it is
+renewed by itself. The library reads it like any other profile:
 
 ```python
 client = Gwenlake()                 # the session of the default profile
@@ -100,8 +99,8 @@ client = Gwenlake(profile="acme")   # the one of `gwenlake auth login --profile 
 | `--profile NAME` | the profile that keeps the session (default: `default`) |
 | `--host NAME` | the platform to sign in to when it is not the default: a tenant's name (`acme`), a host or a URL; remembered by the profile |
 | `--no-browser` | only print the address — a remote shell, a container: open it on any device |
-| `--organization SLUG` | the organization the session is for, when you belong to several (asked at the prompt otherwise; the only one is taken by itself) |
-| `--project SLUG` | keep the session to one project of that organization |
+| `--organization SLUG` | keep the profile to one of your organizations (default: all of them) |
+| `--project SLUG` | keep the profile to one project; with `--organization` when several of yours have a project of that name |
 | `--authority URL`, `--client-id ID` | a platform with its own identity provider: its OpenID issuer and the OAuth client of the command line there (also `GWENLAKE_AUTH_URL`, `GWENLAKE_AUTH_CLIENT_ID`); remembered by the profile |
 
 ```sh
@@ -111,43 +110,41 @@ gwenlake auth login --no-browser                # a remote shell: only prints th
 gwenlake auth logout --profile acme
 ```
 
-A session is opened for **one organization**. Signing in proves who you are,
-for every organization you belong to; `auth login` trades that, at once, for a
-session the platform binds to the organization you choose, and keeps only the
-session. The profile then reads:
-
-```ini
-[default]
-session_token = gs_...
-session_expires_at = 1893456000
-organization = acme
-```
-
-The organization is part of the session, not of the request: whatever a
-command sends, that token answers for `acme` and nothing else, and a copy of
-the file gives no more. The `organization` line is there to be read, and to
-be checked: a profile whose line names another organization than its session
-is refused (`403 This session is for another organization…`) rather than
-answered for the wrong one. To change organization, sign in again. `--project` keeps it to one project of the
-organization. A session lasts 30 days, then `auth login` again; to work in
-another organization, sign in again or keep one profile per organization.
+The session is yours: it reaches every organization you belong to. A profile
+can be kept to **one organization**, or to **one project**, both optional:
 
 ```sh
 gwenlake auth login --organization acme                    # one of your organizations
 gwenlake auth login --organization acme --project sales --profile sales
-gwenlake auth sessions                                     # the sessions opened in your name
-gwenlake auth revoke ses.1a2b3c4d5e6f7a8b                  # end one of them
+gwenlake config set-profile default --organization acme    # the same, without signing in again
+gwenlake config set-profile default --organization ""      # and back to all of them
 ```
 
-The sign-in itself is never kept: it is used for the few calls that open the
-session, then revoked, and the platform refuses it anywhere else. A profile
-written by an earlier version (`refresh_token`, `access_token`) is no longer
-read — sign in again.
+```ini
+[default]
+refresh_token = ...
+access_token = ...
+expires_at = 1893456000
+organization = acme
+project = sales
+```
 
-Whatever the credential, a client can also confine itself to an organization
-or a project it names: `Gwenlake(organization="acme", project="sales")`, or
-`GWENLAKE_ORGANIZATION` / `GWENLAKE_PROJECT`. That only narrows what the
-credential reaches.
+For one command, the same before the command — `gwenlake --organization acme
+datasets list`, `gwenlake --organization acme --project sales builds list` —
+or `GWENLAKE_ORGANIZATION` / `GWENLAKE_PROJECT`; these win over the profile.
+
+`organization` and `project` (slugs) are keys of the profile, not of the
+session: they apply the same beside an API key, and stay after
+`auth logout`. A client names them with every request
+(`X-Gwenlake-Organization`, `X-Gwenlake-Project`), and the platform then
+answers for nothing outside — and refuses a name you are not a member of. They
+only narrow what the credential reaches. A client can say the same for
+itself, which wins over the profile: `Gwenlake(organization="acme",
+project="sales")`, or `GWENLAKE_ORGANIZATION` / `GWENLAKE_PROJECT`; an empty
+string sets the profile's aside.
+
+A profile written by 0.35 or 0.36 (`session_token`, a session bound to one
+organization) is no longer read — sign in again.
 
 Which credentials win:
 

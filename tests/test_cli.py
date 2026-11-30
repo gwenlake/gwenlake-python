@@ -205,7 +205,8 @@ def test_the_endpoint_can_be_given_on_the_command_line(monkeypatch):
     seen = {}
     monkeypatch.setattr(cli, "make_client", lambda **kw: seen.update(kw) or fake_client(FakeApi({("GET", "/users/me"): {"email": "x"}})))
     assert run("--base-url", "https://atlas.client.example/v1", "--profile", "client", "me").exit_code == 0
-    assert seen == {"profile": "client", "api_key": None, "base_url": "https://atlas.client.example/v1"}
+    assert seen == {"profile": "client", "api_key": None, "base_url": "https://atlas.client.example/v1",
+                    "organization": None, "project": None}
 
 
 def test_the_global_options_also_follow_the_command(monkeypatch):
@@ -213,7 +214,8 @@ def test_the_global_options_also_follow_the_command(monkeypatch):
     monkeypatch.setattr(cli, "make_client", lambda **kw: seen.update(kw) or fake_client(FakeApi({("GET", "/users/me"): {"email": "x"}})))
     result = run("me", "--profile", "client", "--base-url", "https://atlas.client.example/v1", "--json")
     assert result.exit_code == 0 and '"email": "x"' in result.output
-    assert seen == {"profile": "client", "api_key": None, "base_url": "https://atlas.client.example/v1"}
+    assert seen == {"profile": "client", "api_key": None, "base_url": "https://atlas.client.example/v1",
+                    "organization": None, "project": None}
     assert run("config", "list", "-p", "client").exit_code == 0
 
 

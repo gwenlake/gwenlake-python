@@ -153,6 +153,14 @@ class DeviceOAuthFlow:
             raise GwenlakeException(f"sign-in failed: {error.get('error_description') or error.get('error')}")
         raise GwenlakeException("sign-in timed out: the code was not approved in time")
 
+    def refresh(self, refresh_token: str) -> Dict[str, Any]:
+        response = self._post("token", {"grant_type": "refresh_token", "refresh_token": refresh_token})
+        if response.status_code != 200:
+            error = self._error(response)
+            raise GwenlakeException(f"the session has expired or was revoked "
+                                    f"({error.get('error_description') or error.get('error')}): run `gwenlake auth login`")
+        return response.json()
+
     def revoke(self, refresh_token: str) -> bool:
         """End the session on the server; False when it could not be told."""
         try:

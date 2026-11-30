@@ -396,13 +396,12 @@ def _resolve_base_url(base_url: Optional[str] = None, credentials: Optional[Cred
 
 
 def _resolve_organization(organization: Optional[str] = None, credentials: Optional[Credentials] = None) -> Optional[str]:
-    """The organization the client names with every request
+    """The organization the client keeps itself to, named with every request
     (`X-Gwenlake-Organization`): the explicit `organization`, else
-    `GWENLAKE_ORGANIZATION`, else the one the profile says its session is for.
-    `None` — or an explicit empty string, which sets the others aside — names
-    none. The header only narrows, and never moves a session: one that is
-    bound to another organization refuses the request, which is how a profile
-    saying one thing and its session another is caught."""
+    `GWENLAKE_ORGANIZATION`, else the profile's `organization` key. `None` —
+    or an explicit empty string, which sets the others aside — names none,
+    and the credentials reach whatever they reach. The header only narrows:
+    the platform refuses a name its user is not a member of."""
     if organization is not None:
         return organization.strip() or None
     chosen = (os.environ.get("GWENLAKE_ORGANIZATION")
@@ -413,7 +412,7 @@ def _resolve_organization(organization: Optional[str] = None, credentials: Optio
 def _resolve_project(project: Optional[str] = None, credentials: Optional[Credentials] = None) -> Optional[str]:
     """The project the client names with every request, resolved like the
     organization: the explicit `project`, else `GWENLAKE_PROJECT`, else the
-    one the profile says its session is for."""
+    profile's `project` key."""
     if project is not None:
         return project.strip() or None
     chosen = (os.environ.get("GWENLAKE_PROJECT")
