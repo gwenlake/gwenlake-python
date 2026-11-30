@@ -19,6 +19,14 @@ from gwenlake.exceptions import GwenlakeException
 JSON = "application/json"
 
 
+def slug_of(row: Optional[Dict[str, Any]]) -> Optional[str]:
+    """A resource's handle — its `slug`: what a `<project>.<dataset>` reference
+    and SQL name it by. `alias` is the same value under its former name, which
+    a platform from before slugs is the only one to send alone."""
+    row = row or {}
+    return row.get("slug") or row.get("alias")
+
+
 def _clean(params: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     return {k: v for k, v in (params or {}).items() if v is not None}
 

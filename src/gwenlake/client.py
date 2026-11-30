@@ -395,27 +395,24 @@ def _resolve_base_url(base_url: Optional[str] = None, credentials: Optional[Cred
     return normalise_base_url(chosen)
 
 
-def _resolve_organization(organization: Optional[str] = None, credentials: Optional[Credentials] = None) -> Optional[str]:
-    """The organization the client confines itself to, in order: the explicit
-    `organization`, `GWENLAKE_ORGANIZATION`, the one of the credentials
-    profile (written by `gwenlake auth login`). `None` — or an explicit empty
-    string, which sets the others aside — is no confinement: the credentials
-    reach every organization their user belongs to."""
+def _resolve_organization(organization: Optional[str] = None) -> Optional[str]:
+    """The organization the client confines itself to: the explicit
+    `organization`, else `GWENLAKE_ORGANIZATION`. `None` — or an explicit
+    empty string, which sets the variable aside — is no confinement of its
+    own: the credentials reach what they reach (a session of `gwenlake auth
+    login` is bound to its organization by the platform, a key to its
+    project). Sent as `X-Gwenlake-Organization`, which only narrows."""
     if organization is not None:
         return organization.strip() or None
-    chosen = (os.environ.get("GWENLAKE_ORGANIZATION")
-              or (getattr(credentials, "organization", None) if credentials is not None else None))
-    return (chosen or "").strip() or None
+    return (os.environ.get("GWENLAKE_ORGANIZATION") or "").strip() or None
 
 
-def _resolve_project(project: Optional[str] = None, credentials: Optional[Credentials] = None) -> Optional[str]:
+def _resolve_project(project: Optional[str] = None) -> Optional[str]:
     """The project the client confines itself to, resolved like the
-    organization: the explicit `project`, `GWENLAKE_PROJECT`, the profile's."""
+    organization: the explicit `project`, else `GWENLAKE_PROJECT`."""
     if project is not None:
         return project.strip() or None
-    chosen = (os.environ.get("GWENLAKE_PROJECT")
-              or (getattr(credentials, "project", None) if credentials is not None else None))
-    return (chosen or "").strip() or None
+    return (os.environ.get("GWENLAKE_PROJECT") or "").strip() or None
 
 
 def _resolve_user_token(user_token: Optional[str] = None) -> Optional[str]:
@@ -437,13 +434,12 @@ class Gwenlake:
 
     `resolve(ref)` turns a ``"<project>.<dataset>"`` reference into a dataset id.
 
-    `organization` (a slug; else ``GWENLAKE_ORGANIZATION``, else the profile's)
-    confines the client to one organization of its user, and `project` (a slug
-    of that organization; else ``GWENLAKE_PROJECT``, else the profile's) to one
-    project of it."""
+    `organization` (a slug; else ``GWENLAKE_ORGANIZATION``) confines the client
+    to one organization of its user, and `project` (a slug of that
+    organization; else ``GWENLAKE_PROJECT``) to one project of it."""
 
     def resolve(self, ref: str) -> str:
-        """The dataset id behind ``"<project alias>.<dataset alias>"`` (ids pass through)."""
+        """The dataset id behind ``"<project slug>.<dataset slug>"`` (ids pass through)."""
         return self.datasets.resolve(ref)
 
     models: Models
@@ -494,8 +490,8 @@ class Gwenlake:
             else _resolve_credentials(api_key=api_key, credentials=credentials, profile=profile)
         )
         self._base_url = _resolve_base_url(base_url, self._credentials)
-        self._organization = _resolve_organization(organization, self._credentials)
-        self._project = _resolve_project(project, self._credentials)
+        self._organization = _resolve_organization(organization)
+        self._project = _resolve_project(project)
         self._client = ApiClient(
             base_url=self._base_url,
             credentials=self._credentials,
@@ -567,8 +563,8 @@ class AsyncGwenlake:
             else _resolve_credentials(api_key=api_key, credentials=credentials, profile=profile)
         )
         self._base_url = _resolve_base_url(base_url, self._credentials)
-        self._organization = _resolve_organization(organization, self._credentials)
-        self._project = _resolve_project(project, self._credentials)
+        self._organization = _resolve_organization(organization)
+        self._project = _resolve_project(project)
         self._client = AsyncApiClient(
             base_url=self._base_url,
             credentials=self._credentials,

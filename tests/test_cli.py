@@ -40,7 +40,7 @@ def test_projects_list_names_each_organization_by_its_slug(api):
         {"id": "res.project.q", "alias": "elsewhere", "name": "Elsewhere", "organization_id": "res.organization.unseen"}]}
     api.routes[("GET", "/organizations")] = {"object": "list", "data": [{"id": org, "slug": "acme", "name": "Acme"}]}
     lines = run("projects", "list").output.splitlines()
-    assert lines[0].split()[:3] == ["id", "alias", "organization"]
+    assert lines[0].split()[:3] == ["id", "slug", "organization"]
     assert "acme" in lines[2] and "res.organization.unseen" in lines[3]    # an organization not listed keeps its id
     # --json is what the API answered
     assert "organization" not in json.loads(run("--json", "projects", "list").output)[0]
@@ -51,6 +51,35 @@ def test_projects_list_names_each_organization_by_its_slug(api):
     # the organizations cannot be listed: the projects still are
     api.routes[("GET", "/organizations")] = 403
     assert "fleetsight" in run("projects", "list").output
+
+
+def test_a_listing_is_ordered_by_organization_then_project_then_slug(api):
+    api.routes[("GET", "/organizations")] = {"object": "list", "data": [
+        {"id": "res.organization.z", "slug": "acme"}, {"id": "res.organization.a", "slug": "zenith"}]}
+    api.routes[("GET", "/filesystem/projects")] = {"object": "list", "data": [
+        {"id": "res.project.1", "slug": "sales", "organization_id": "res.organization.z"},
+        {"id": "res.project.2", "slug": "ops", "organization_id": "res.organization.z"},
+        {"id": "res.project.3", "slug": "alpha", "organization_id": "res.organization.a"}]}
+    api.routes[("GET", "/datasets")] = {"object": "list", "data": [
+        {"id": "res.dataset.1", "slug": "orders", "project_id": "res.project.3"},
+        {"id": "res.dataset.2", "slug": "visits", "project_id": "res.project.1"},
+        {"id": "res.dataset.3", "slug": "leads", "project_id": "res.project.1"},
+        {"id": "res.dataset.4", "alias": "trucks", "project_id": "res.project.2"}]}
+
+    lines = run("datasets", "list").output.splitlines()
+
+    # several projects: each row names its own, by its slug, and they come by
+    # organization (acme before zenith), then project, then dataset
+    assert lines[0].split()[:3] == ["id", "project", "slug"]
+    assert [line.split()[1:3] for line in lines[2:]] == [
+        ["ops", "trucks"], ["sales", "leads"], ["sales", "visits"], ["alpha", "orders"]]
+    assert [p["slug"] for p in json.loads(run("--json", "projects", "list").output)] == ["sales", "ops", "alpha"]
+    assert [line.split()[1] for line in run("projects", "list").output.splitlines()[2:]] == ["ops", "sales", "alpha"]
+
+
+def test_a_listing_within_one_project_has_no_project_column(api):
+    lines = run("datasets", "list", "--project", "fleetsight").output.splitlines()
+    assert lines[0].split()[:2] == ["id", "slug"] and "project" not in lines[0].split()
 
 
 def test_a_dataset_is_named_project_dot_dataset(api):

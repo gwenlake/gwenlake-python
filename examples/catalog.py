@@ -14,23 +14,23 @@ client = gwenlake.Gwenlake()  # default credentials
 projects = client.projects.list()
 print("Projects:")
 for p in projects:
-    print(f"  - {p['alias']:30} {p['id']}")
+    print(f"  - {p['slug']:30} {p['id']}")
 
-# project id -> alias, to resolve a dataset's parent project below
-project_alias = {p["id"]: p["alias"] for p in projects}
+# project id -> slug, to resolve a dataset's parent project below
+project_slug = {p["id"]: p["slug"] for p in projects}
 
 # 2) Datasets
 datasets = client.datasets.list()
 print("\nDatasets:")
 for d in datasets:
-    print(f"  - {d['alias']:30} {d['id']}  (type={d.get('type')})")
+    print(f"  - {d['slug']:30} {d['id']}  (type={d.get('type')})")
 
 # 3) + 4) Files and a SQL query, on the first dataset we can actually query.
 #    In dataset mode the query runs through DuckDB and references
-#    FROM '<project_alias>.<dataset_alias>'. Not every dataset is queryable
+#    FROM '<project_slug>.<dataset_slug>'. Not every dataset is queryable
 #    (e.g. non-tabular ones), so we try until one succeeds.
 for d in datasets:
-    table = f"{project_alias.get(d.get('parent_id'))}.{d['alias']}"
+    table = f"{project_slug.get(d.get('parent_id'))}.{d['slug']}"
     try:
         result = client.statements.create(
             statement=f"SELECT * FROM '{table}' LIMIT 5",
@@ -39,7 +39,7 @@ for d in datasets:
     except httpx.HTTPStatusError:
         continue
 
-    print(f"\nFiles in dataset {d['alias']} ({d['id']}):")
+    print(f"\nFiles in dataset {d['slug']} ({d['id']}):")
     for f in client.files.list(d["id"]):
         print(f"  - {f.get('filename', f)}  ({f.get('file_size')} bytes)")
 

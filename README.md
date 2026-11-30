@@ -83,12 +83,12 @@ To sign in, open:
 
 and check that the page shows the code WDJB-MJHT.
 Waiting for the sign-in to be approved...
-Signed in as jane@acme.example (profile 'default' of /home/jane/.gwenlake/credentials).
+Signed in as jane@acme.example, in organization acme (profile 'default' of /home/jane/.gwenlake/credentials).
 ```
 
-The session (a refresh token and the current access token) is kept in the
-profile and renewed by itself, so there is nothing to export and nothing that
-expires while it is used. The library reads it like any other profile:
+The session is kept in the profile, so there is nothing to export; it lasts 30
+days, after which you sign in again. The library reads it like any other
+profile:
 
 ```python
 client = Gwenlake()                 # the session of the default profile
@@ -136,13 +136,15 @@ gwenlake auth sessions                                     # the sessions opened
 gwenlake auth revoke ses.1a2b3c4d5e6f7a8b                  # end one of them
 ```
 
-On a platform that does not open sessions yet, the profile keeps the sign-in
-itself and names the organization with every request (`X-Gwenlake-Organization`,
-`X-Gwenlake-Project`): that keeps a run inside its organization, without
-limiting the sign-in, which stays yours everywhere. The same two can be set by
-hand with any credential — `Gwenlake(organization="acme", project="sales")`,
-`GWENLAKE_ORGANIZATION` / `GWENLAKE_PROJECT` — and an empty string sets the
-profile's aside.
+The sign-in itself is never kept: it is used for the few calls that open the
+session, then revoked, and the platform refuses it anywhere else. A profile
+written by an earlier version (`refresh_token`, `access_token`) is no longer
+read — sign in again.
+
+Whatever the credential, a client can also confine itself to an organization
+or a project it names: `Gwenlake(organization="acme", project="sales")`, or
+`GWENLAKE_ORGANIZATION` / `GWENLAKE_PROJECT`. That only narrows what the
+credential reaches.
 
 Which credentials win:
 
@@ -162,7 +164,7 @@ API key or an OAuth2 client. More in the documentation:
 ```python
 projects = client.projects.list()
 for p in projects:
-    print(p["alias"], p["id"])
+    print(p["slug"], p["id"])
 
 project = client.projects.get("res.project.…")
 ```
@@ -172,7 +174,7 @@ project = client.projects.get("res.project.…")
 ```python
 datasets = client.datasets.list()
 for d in datasets:
-    print(d["alias"], d["id"])
+    print(d["slug"], d["id"])
 
 dataset = client.datasets.get("res.dataset.…")
 ```
@@ -203,7 +205,7 @@ client.files.delete(dataset_id, "report.pdf")
 ## SQL
 
 Run SQL against a dataset (DuckDB), referencing it as
-`'<project_alias>.<dataset_alias>'`. With `format="json"` the rows are returned
+`'<project_slug>.<dataset_slug>'`. With `format="json"` the rows are returned
 under `data`:
 
 ```python
@@ -365,7 +367,7 @@ gwenlake config list        # the profiles, secrets masked
 
 A transforms layer (`gwenlake.transforms`) lets you write
 dataset-to-dataset transformations as decorated functions. Datasets (and
-models) are addressed as `"<project_alias>.<alias>"` — the same handle used in
+models) are addressed as `"<project_slug>.<slug>"` — the same handle used in
 SQL.
 
 `transform_df` — the function receives each `Input` as a `pandas.DataFrame` and

@@ -30,7 +30,7 @@ import click
 import httpx
 
 from gwenlake import Gwenlake
-from gwenlake._resource import LIVE_STATES
+from gwenlake._resource import LIVE_STATES, slug_of
 from gwenlake.credentials import Credentials
 from gwenlake.exceptions import GwenlakeException
 
@@ -74,7 +74,8 @@ def table(rows: Sequence[Dict[str, Any]], columns: Sequence[str]) -> str:
     """A plain text table of `columns`, sized to its content."""
     if not rows:
         return "(nothing)"
-    cells = [[_cell(r.get(c)) for c in columns] for r in rows]
+    # the handle is `slug`; a platform from before slugs sends it as `alias`
+    cells = [[_cell(slug_of(r) if c == "slug" else r.get(c)) for c in columns] for r in rows]
     widths = [max(len(c), *(len(row[i]) for row in cells)) for i, c in enumerate(columns)]
     line = lambda values: "  ".join(v.ljust(widths[i]) for i, v in enumerate(values)).rstrip()
     return "\n".join([line(list(columns)), line(["-" * w for w in widths])] + [line(r) for r in cells])
@@ -85,10 +86,10 @@ def emit(ctx: click.Context, data: Any, columns: Optional[Sequence[str]] = None)
     if ctx.obj.json or columns is None or not isinstance(data, list):
         click.echo(json.dumps(data, indent=2, default=str, ensure_ascii=False))
     else:
-        click.echo(table(data, columns))
+        click.echo(table(*ctx.obj.with_projects(ctx.obj.ordered(data), columns)))
 
 
-RESOURCE_COLUMNS = ("id", "alias", "name", "updated_at")
+RESOURCE_COLUMNS = ("id", "slug", "name", "updated_at")
 
 
 # ---------------------------------------------------------------------------
@@ -99,6 +100,59 @@ class Session:
     def __init__(self, *, profile: Optional[str], api_key: Optional[str], base_url: Optional[str], json_output: bool):
         self.profile, self.api_key, self.base_url, self.json = profile, api_key, base_url, json_output
         self._client: Optional[Gwenlake] = None
+        self._handles: Dict[str, Dict[str, Any]] = {}
+
+    def organization_slugs(self) -> Dict[str, str]:
+        """Organization id -> slug; empty when the organizations cannot be listed."""
+        if "organizations" not in self._handles:
+            try:
+                self._handles["organizations"] = {o["id"]: slug_of(o) or o["id"] for o in self.client.organizations.list()}
+            except Exception:  # the listing is a courtesy: rows are still shown, by their organization's id
+                self._handles["organizations"] = {}
+        return self._handles["organizations"]
+
+    def project_handles(self) -> Dict[str, Tuple[str, Optional[str]]]:
+        """Project id -> (slug, organization id); empty when the projects cannot be listed."""
+        if "projects" not in self._handles:
+            try:
+                self._handles["projects"] = {p["id"]: (slug_of(p) or p["id"], p.get("organization_id"))
+                                             for p in self.client.projects.list()}
+            except Exception:
+                self._handles["projects"] = {}
+        return self._handles["projects"]
+
+    def ordered(self, rows: List[Any]) -> List[Any]:
+        """The rows of a listing of resources, by organization, then by
+        project, then by their own handle — all three by slug. Rows that are
+        not resources (builds, log lines, sessions) keep the order the API
+        gave them, which is theirs: most recent first, or as they happened."""
+        if not rows or not all(isinstance(r, dict) for r in rows) or not any(slug_of(r) for r in rows):
+            return rows
+        projects = self.project_handles() if any(r.get("project_id") for r in rows) else {}
+        in_organizations = any(r.get("organization_id") for r in rows) or any(org for _, org in projects.values())
+        organizations = self.organization_slugs() if in_organizations else {}
+
+        def key(row: Dict[str, Any]) -> Tuple[str, str, str]:
+            project = projects.get(row.get("project_id"))
+            organization_id = row.get("organization_id") or (project[1] if project else None)
+            return (str(organizations.get(organization_id) or organization_id or ""),
+                    str(project[0] if project else row.get("project_id") or ""),
+                    str(slug_of(row) or row.get("name") or ""))
+
+        return sorted(rows, key=key)
+
+    def with_projects(self, rows: List[Any], columns: Sequence[str]) -> Tuple[List[Any], Sequence[str]]:
+        """A listing of resources that spans several projects names the
+        project of each row, by its slug, in a `project` column: a dataset's
+        slug alone does not say which `<project>.<dataset>` it is."""
+        if "project" in columns or not rows or not all(isinstance(r, dict) for r in rows):
+            return rows, columns
+        if not any(slug_of(r) for r in rows) or len({r.get("project_id") for r in rows if r.get("project_id")}) < 2:
+            return rows, columns
+        projects = self.project_handles()
+        named = [{**r, "project": projects.get(r.get("project_id"), (r.get("project_id"),))[0]} for r in rows]
+        at = 1 if columns and columns[0] == "id" else 0
+        return named, (*columns[:at], "project", *columns[at:])
 
     @property
     def client(self) -> Gwenlake:
@@ -110,7 +164,7 @@ class Session:
         """A project slug (or id) -> id; `None` stays `None`."""
         if not value or value.startswith("res.project."):
             return value
-        match = next((p for p in self.client.projects.list() if value in (p.get("alias"), p.get("slug"))), None)
+        match = next((p for p in self.client.projects.list() if value == slug_of(p)), None)
         if match is None:
             raise click.ClickException(f"no project '{value}'")
         return match["id"]
@@ -213,7 +267,7 @@ def auth_login(s: Session, host: Optional[str], no_browser: bool, authority: Opt
     """Sign in through the browser; the session replaces an API key.
 
     The session is kept in the profile (`--profile`, else `default`) of
-    ~/.gwenlake/credentials and renewed by itself. With --host, the profile
+    ~/.gwenlake/credentials and lasts 30 days. With --host, the profile
     also remembers the platform it is for.
 
     A session is opened for one organization: the platform binds it to that
@@ -223,8 +277,7 @@ def auth_login(s: Session, host: Optional[str], no_browser: bool, authority: Opt
     import webbrowser
 
     from gwenlake.client import normalise_base_url
-    from gwenlake.credentials import (BOUND_SESSION_KEYS, ORGANIZATION_KEY, PROJECT_KEY, SESSION_KEYS,
-                                      session_values, write_profile)
+    from gwenlake.credentials import LEGACY_SESSION_KEYS, ORGANIZATION_KEY, PROJECT_KEY, write_profile
     from gwenlake.flow import DeviceOAuthFlow
 
     profile = s.profile or "default"
@@ -254,43 +307,37 @@ def auth_login(s: Session, host: Optional[str], no_browser: bool, authority: Opt
     tokens = flow.wait(device)
 
     # The sign-in token is good for every organization of its user. It is used
-    # here, to choose one and open a session bound to it, and not kept.
-    existing = Credentials.from_profile(profile)
-    endpoint = base_url or (existing.base_url if existing is not None else None)
+    # here, to choose one and open a session bound to it, and never kept:
+    # whatever happens below, it is revoked on the way out.
     try:
-        client = make_client(api_key=tokens["access_token"], base_url=endpoint, organization="", project="")
-        user = client.users.me()
-    except Exception as exc:
-        raise click.ClickException(f"signed in, but the API did not accept the sign-in: {exc}")
-    who = (user.get("email") or user.get("id") or "") if isinstance(user, dict) else ""
-    chosen = _choose_organization(client, organization)
-    if project:
-        _check_project(client, chosen, project)
-
-    # kept only when they are not the defaults, so a default can change
-    values: Dict[str, Optional[str]] = {"authority": authority, "client_id": client_id, "base_url": base_url}
-    opened = _open_session(client, chosen, project) if chosen else None
-    if opened is not None:
-        values.update({"session_token": opened["token"], "session_expires_at": _epoch(opened.get("expires_at")),
-                       ORGANIZATION_KEY: chosen, PROJECT_KEY: project})
-        path = write_profile(profile, values, remove=SESSION_KEYS + (PROJECT_KEY,))
+        existing = Credentials.from_profile(profile)
+        endpoint = base_url or (existing.base_url if existing is not None else None)
+        try:
+            client = make_client(api_key=tokens["access_token"], base_url=endpoint, organization="", project="")
+            user = client.users.me()
+        except Exception as exc:
+            raise click.ClickException(f"signed in, but the API did not accept the sign-in: {exc}")
+        who = (user.get("email") or user.get("id") or "") if isinstance(user, dict) else ""
+        chosen = _choose_organization(client, organization)
+        if project:
+            _check_project(client, chosen, project)
+        opened = _open_session(client, chosen, project)
+    finally:
         if tokens.get("refresh_token"):
-            flow.revoke(tokens["refresh_token"])  # the sign-in has done its part
-    else:
-        # No session to open: the user has no organization yet, or this
-        # platform does not open sessions. The sign-in is what the profile
-        # keeps, named after the organization chosen when there is one.
-        if not tokens.get("refresh_token"):
-            raise click.ClickException("the sign-in server gave no refresh token: the session could not be kept")
-        values.update(session_values(tokens))
-        values.update({ORGANIZATION_KEY: chosen, PROJECT_KEY: project if chosen else None})
-        path = write_profile(profile, values, remove=BOUND_SESSION_KEYS + (ORGANIZATION_KEY, PROJECT_KEY))
-        if chosen:
-            click.echo("note: this platform does not open sessions for one organization yet: the profile keeps the "
-                       f"sign-in, which is yours everywhere, and its commands name '{chosen}'.", err=True)
-    where = f", in organization {chosen}" if chosen else ""
-    where += f", project {project} only" if chosen and project else ""
+            flow.revoke(tokens["refresh_token"])
+
+    # authority / client_id / base_url: kept only when they are not the defaults, so a default can change
+    path = write_profile(profile, {
+        "authority": authority, "client_id": client_id, "base_url": base_url,
+        "session_token": opened["token"], "session_expires_at": _epoch(opened.get("expires_at")),
+        ORGANIZATION_KEY: chosen, PROJECT_KEY: project,
+    }, remove=LEGACY_SESSION_KEYS + (PROJECT_KEY,))
+    where = f", in organization {chosen}" + (f", project {project} only" if project else "")
     click.echo(f"Signed in{' as ' + who if who else ''}{where} (profile '{profile}' of {path}).")
+    if known.get("token"):
+        click.echo(f"note: profile '{profile}' also holds an API key (token), which is bound to one project. The session "
+                   f"comes before it; after `gwenlake auth logout` the profile uses the key again, and reaches that "
+                   f"project only. Remove it from {path} if it is no longer needed.", err=True)
     if not s.profile and os.environ.get("GWENLAKE_API_KEY"):
         click.echo("note: GWENLAKE_API_KEY is set and comes before the default profile; "
                    "unset it, or pass --profile default, to use this session.", err=True)
@@ -300,13 +347,13 @@ def _interactive() -> bool:
     return sys.stdin.isatty()
 
 
-def _choose_organization(client: Gwenlake, asked: Optional[str]) -> Optional[str]:
+def _choose_organization(client: Gwenlake, asked: Optional[str]) -> str:
     """The slug of the organization a new session is for: the one asked for,
-    the only one there is, or the one picked at the prompt. `None` when the
-    user belongs to none yet. With several and nobody to ask, the sign-in
-    stops there: a session is for one organization, not for a guess."""
+    the only one there is, or the one picked at the prompt. With none, or
+    with several and nobody to ask, the sign-in stops there: a session is for
+    one organization, not for a guess."""
     try:
-        slugs = sorted(o.get("slug") or o.get("alias") or o["id"] for o in client.organizations.list())
+        slugs = sorted(slug_of(o) or o["id"] for o in client.organizations.list())
     except Exception as exc:
         raise click.ClickException(f"signed in, but your organizations could not be listed: {exc}; nothing was kept")
     if asked:
@@ -314,17 +361,19 @@ def _choose_organization(client: Gwenlake, asked: Optional[str]) -> Optional[str
             raise click.ClickException(f"signed in, but you belong to no organization '{asked}' "
                                        f"(yours: {', '.join(slugs) or 'none'}); nothing was kept")
         return asked
-    if len(slugs) <= 1:
-        return slugs[0] if slugs else None
+    if not slugs:
+        raise click.ClickException("signed in, but you belong to no organization yet, and a session is opened for one: "
+                                   "create or join an organization in the application, then sign in again")
+    if len(slugs) == 1:
+        return slugs[0]
     if not _interactive():
         raise click.ClickException(f"you belong to several organizations ({', '.join(slugs)}): "
                                    "sign in with --organization to say which one the session is for")
     return click.prompt("Organization to work in", type=click.Choice(slugs), err=True)
 
 
-def _open_session(client: Gwenlake, organization: str, project: Optional[str]) -> Optional[Dict[str, Any]]:
-    """The session the platform opens for `organization` — `None` when it has
-    no such route (a platform from before sessions)."""
+def _open_session(client: Gwenlake, organization: str, project: Optional[str]) -> Dict[str, Any]:
+    """The session the platform opens for `organization`."""
     import platform
 
     from gwenlake.version import __version__
@@ -334,7 +383,8 @@ def _open_session(client: Gwenlake, organization: str, project: Optional[str]) -
                                          name=f"gwenlake {__version__} on {platform.node() or 'an unnamed host'}")
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code in (404, 405):
-            return None
+            raise click.ClickException("signed in, but this platform does not open sessions for the command line: "
+                                       "it runs a version of Atlas from before them, and has to be updated")
         raise click.ClickException(f"signed in, but no session could be opened for '{organization}': {_api_error(exc)}")
 
 
@@ -348,14 +398,12 @@ def _epoch(value: Any) -> Optional[str]:
         return None
 
 
-def _check_project(client: Gwenlake, organization: Optional[str], project: str) -> None:
-    """Refuse a --project that names nothing in the organization chosen: the
-    profile would otherwise be confined to a project that is not there."""
-    if not organization:
-        raise click.ClickException("signed in, but --project needs an organization, and you belong to none; nothing was kept")
+def _check_project(client: Gwenlake, organization: str, project: str) -> None:
+    """Refuse a --project that names nothing in the organization chosen,
+    listing those that do."""
     try:
-        organizations = {o.get("slug") or o.get("alias"): o["id"] for o in client.organizations.list()}
-        slugs = sorted(p.get("slug") or p.get("alias") or p["id"]
+        organizations = {slug_of(o): o["id"] for o in client.organizations.list()}
+        slugs = sorted(slug_of(p) or p["id"]
                        for p in client.projects.list(organization_id=organizations[organization]))
     except Exception as exc:
         raise click.ClickException(f"signed in, but the projects of '{organization}' could not be listed to find '{project}': {exc}")
@@ -368,7 +416,7 @@ def _check_project(client: Gwenlake, organization: Optional[str], project: str) 
 @pass_session
 def auth_logout(s: Session) -> None:
     """End the session of `gwenlake auth login` and forget it."""
-    from gwenlake.credentials import BOUND_SESSION_KEYS, ORGANIZATION_KEY, PROJECT_KEY, SESSION_KEYS, write_profile
+    from gwenlake.credentials import BOUND_SESSION_KEYS, LEGACY_SESSION_KEYS, ORGANIZATION_KEY, PROJECT_KEY, write_profile
     from gwenlake.flow import DeviceOAuthFlow
 
     profile = s.profile or "default"
@@ -380,12 +428,12 @@ def auth_logout(s: Session) -> None:
             ended = bool(make_client(profile=profile, base_url=s.base_url).users.end_session("current"))
         except Exception:  # the platform could not be told: the session ends there at its expiry
             ended = False
-    elif info.get("refresh_token"):
+    elif info.get("refresh_token"):  # a sign-in kept by a version from before sessions
         client_id = info.get("client_id") if not info.get("client_secret") else None
         ended = DeviceOAuthFlow(authority=info.get("authority"), client_id=client_id).revoke(info["refresh_token"])
     else:
         raise click.ClickException(f"profile '{profile}' holds no session")
-    write_profile(profile, remove=BOUND_SESSION_KEYS + SESSION_KEYS + (ORGANIZATION_KEY, PROJECT_KEY))
+    write_profile(profile, remove=BOUND_SESSION_KEYS + LEGACY_SESSION_KEYS + (ORGANIZATION_KEY, PROJECT_KEY))
     click.echo(f"Signed out of profile '{profile}'" + ("" if ended else " (the server could not be told: the session ends there by itself)"))
 
 
@@ -450,7 +498,7 @@ def config_list(ctx: click.Context, s: Session) -> None:
     for section in parser.sections():
         info = parser[section]
         token = info.get("token") or ""
-        rows.append({"profile": section, "auth": "login" if info.get("session_token") or info.get("refresh_token") else "token" if token else ("oauth" if info.get("client_secret") else "none"),
+        rows.append({"profile": section, "auth": "login" if info.get("session_token") else "token" if token else ("oauth" if info.get("client_secret") else "none"),
                      "token": (token[:6] + "..." + token[-4:]) if len(token) > 12 else ("***" if token else ""),
                      "organization": info.get("organization") or "",
                      "project": info.get("project") or "",
@@ -541,10 +589,7 @@ def projects() -> None:
 
 def _organization_slugs(s: Session) -> Dict[str, str]:
     """Organization id -> slug; empty when the organizations cannot be listed."""
-    try:
-        return {o["id"]: o.get("slug") or o.get("alias") or o["id"] for o in s.client.organizations.list()}
-    except Exception:  # the listing is a courtesy: a project is still shown, by its organization's id
-        return {}
+    return s.organization_slugs()
 
 
 @projects.command("list")
@@ -566,7 +611,7 @@ def projects_list(ctx, s: Session, organization):
         if slugs is None:
             slugs = _organization_slugs(s) if any(r.get("organization_id") for r in rows) else {}
         rows = [{**r, "organization": slugs.get(r.get("organization_id"), r.get("organization_id"))} for r in rows]
-    emit(ctx, rows, ("id", "alias", "organization", "name", "updated_at"))
+    emit(ctx, rows, ("id", "slug", "organization", "name", "updated_at"))
 
 
 @projects.command("get")
@@ -613,7 +658,7 @@ def datasets() -> None:
 @pass_session
 @click.pass_context
 def datasets_list(ctx, s: Session, project):
-    emit(ctx, s.client.datasets.list(project_id=s.project_id(project)), ("id", "alias", "name", "type", "updated_at"))
+    emit(ctx, s.client.datasets.list(project_id=s.project_id(project)), ("id", "slug", "name", "type", "updated_at"))
 
 
 @datasets.command("get")
@@ -735,7 +780,7 @@ def _ref_of(s: Session, dataset_id: str) -> str:
     """`<project>.<dataset>` of a dataset id, for a SQL FROM."""
     dataset = s.client.datasets.get(dataset_id)
     project = s.client.projects.get(dataset["project_id"])
-    return f"{project['alias']}.{dataset['alias']}"
+    return f"{slug_of(project)}.{slug_of(dataset)}"
 
 
 # -- files ----------------------------------------------------------------------
@@ -1009,11 +1054,11 @@ class _Names:
         if self.names is not None:
             return
         self.names = {}
-        aliases = {p["id"]: p.get("alias") or p.get("slug") or p["id"] for p in self._rows(self.s.client.projects.list)}
+        slugs = {p["id"]: slug_of(p) or p["id"] for p in self._rows(self.s.client.projects.list)}
         for row in self._rows(self.s.client.datasets.list) + self._rows(self.s.client.ml_models.list):
-            alias = row.get("alias") or row.get("slug") or row["id"]
+            slug = slug_of(row) or row["id"]
             project_id = row.get("project_id")
-            self.names[row["id"]] = f"{aliases[project_id]}.{alias}" if project_id in aliases else alias
+            self.names[row["id"]] = f"{slugs[project_id]}.{slug}" if project_id in slugs else slug
             if project_id:
                 self.projects[row["id"]] = project_id
 
@@ -1496,7 +1541,7 @@ def repositories() -> None:
 @pass_session
 @click.pass_context
 def repositories_list(ctx, s: Session, project):
-    emit(ctx, s.client.repositories.list(project_id=s.project_id(project)), ("id", "alias", "name", "configuration", "updated_at"))
+    emit(ctx, s.client.repositories.list(project_id=s.project_id(project)), ("id", "slug", "name", "configuration", "updated_at"))
 
 
 @repositories.command("get")
@@ -1623,7 +1668,7 @@ def connections_files(ctx, s: Session, connection_id, path, pattern):
 @click.pass_context
 def search(ctx, s: Session, q, project, resource_type):
     """Find resources by name."""
-    emit(ctx, s.client.filesystem.search(q, project_id=s.project_id(project), type=resource_type), ("id", "alias", "name", "object"))
+    emit(ctx, s.client.filesystem.search(q, project_id=s.project_id(project), type=resource_type), ("id", "slug", "name", "object"))
 
 
 @main.group()
@@ -1645,7 +1690,7 @@ def models_list(ctx, s: Session):
 @click.pass_context
 def models_ml(ctx, s: Session, project):
     """The ML models of the catalog."""
-    emit(ctx, s.client.ml_models.list(project_id=s.project_id(project)), ("id", "alias", "name", "framework", "task", "version"))
+    emit(ctx, s.client.ml_models.list(project_id=s.project_id(project)), ("id", "slug", "name", "framework", "task", "version"))
 
 
 @main.group()

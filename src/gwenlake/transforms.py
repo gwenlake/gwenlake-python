@@ -97,9 +97,9 @@ Inputs have no ``"added"`` mode here: the catalog keeps no transaction log, so
 every input is read whole on every run — a *snapshot input* — and remembering
 what was done is the Output's job.
 
-Datasets are addressed as ``"<project_alias>.<dataset_alias>"`` — the same
+Datasets are addressed as ``"<project_slug>.<dataset_slug>"`` — the same
 handle DuckDB uses in ``FROM '<project>.<dataset>'``. A bare string with no dot
-is treated as a dataset alias (searched across datasets) or, failing that, as a
+is treated as a dataset slug (searched across datasets) or, failing that, as a
 dataset id.
 
 Reads move over Arrow rather than JSON, and an ``Input`` can restrict what it
@@ -124,6 +124,7 @@ import re
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 
 from gwenlake.exceptions import GwenlakeException
+from gwenlake._resource import slug_of
 
 
 # Rows per page when reading/writing a dataset in chunks (LIMIT/OFFSET).
@@ -146,7 +147,7 @@ class _DatasetRef:
 
     def __init__(self, ref: str):
         if not isinstance(ref, str) or not ref:
-            raise ValueError("Input/Output expects a non-empty 'project_alias.dataset_alias' string")
+            raise ValueError("Input/Output expects a non-empty 'project.dataset' string")
         self.ref = ref
 
     def __repr__(self) -> str:  # pragma: no cover - cosmetic
@@ -210,41 +211,41 @@ class Connection(_DatasetRef):
 # ---------------------------------------------------------------------------
 
 def _resolve_dataset_id(client: Any, ref: str) -> str:
-    """Resolve ``"<project_alias>.<dataset_alias>"`` (or a bare alias / id) to a
+    """Resolve ``"<project_slug>.<dataset_slug>"`` (or a bare slug / id) to a
     dataset id, using the client's ``projects`` and ``datasets`` resources."""
     if "." in ref:
-        project_alias, dataset_alias = ref.split(".", 1)
-        project = next((p for p in client.projects.list() if p.get("alias") == project_alias), None)
+        project_slug, dataset_slug = ref.split(".", 1)
+        project = next((p for p in client.projects.list() if slug_of(p) == project_slug), None)
         if project is None:
-            raise GwenlakeException(f"No project with alias '{project_alias}' (in ref '{ref}')")
+            raise GwenlakeException(f"No project with slug '{project_slug}' (in ref '{ref}')")
         datasets = client.datasets.list(project_id=project["id"])
-        dataset = next((d for d in datasets if d.get("alias") == dataset_alias), None)
+        dataset = next((d for d in datasets if slug_of(d) == dataset_slug), None)
         if dataset is None:
-            raise GwenlakeException(f"No dataset '{dataset_alias}' in project '{project_alias}'")
+            raise GwenlakeException(f"No dataset '{dataset_slug}' in project '{project_slug}'")
         return dataset["id"]
 
-    # No dot: try as a dataset alias across all datasets, else assume it's an id.
-    match = next((d for d in client.datasets.list() if d.get("alias") == ref), None)
+    # No dot: try as a dataset slug across all datasets, else assume it's an id.
+    match = next((d for d in client.datasets.list() if slug_of(d) == ref), None)
     return match["id"] if match else ref
 
 
 def _resolve_mediaset_id(client: Any, ref: str) -> Optional[str]:
-    """The id of the mediaset ``"<project_alias>.<mediaset_alias>"`` (or of a
+    """The id of the mediaset ``"<project_slug>.<mediaset_slug>"`` (or of a
     ``res.mediaset.*`` id as is), ``None`` when there is none."""
     if ref.startswith("res.mediaset."):
         return ref
     if "." not in ref:
         return None
-    project_alias, alias = ref.split(".", 1)
-    project = next((p for p in client.projects.list() if p.get("alias") == project_alias), None)
+    project_slug, slug = ref.split(".", 1)
+    project = next((p for p in client.projects.list() if slug_of(p) == project_slug), None)
     if project is None:
         return None
-    wanted = alias.replace("-", "_")
+    wanted = slug.replace("-", "_")
     mediasets = getattr(client, "mediasets", None)
     if mediasets is None:
         return None
     for m in mediasets.list(project_id=project["id"]) or []:
-        if (m.get("alias") or m.get("slug") or "").replace("-", "_") == wanted:
+        if (slug_of(m) or "").replace("-", "_") == wanted:
             return m["id"]
     return None
 
@@ -252,8 +253,8 @@ def _resolve_mediaset_id(client: Any, ref: str) -> Optional[str]:
 def _output_kind(client: Any, ref: str) -> Tuple[str, Optional[str]]:
     """What an ``Output`` names: ``("dataset", id)`` or ``("mediaset", id)``.
 
-    An id says it itself. A ``project.alias`` ref is a dataset when the
-    project has a dataset of that alias, else a mediaset when it has one;
+    An id says it itself. A ``project.slug`` ref is a dataset when the
+    project has a dataset of that slug, else a mediaset when it has one;
     neither gives ``("dataset", None)``, and the dataset handle reports the
     missing dataset when it is first used, as it always has."""
     if ref.startswith("res.mediaset."):
@@ -310,12 +311,12 @@ def _resolve_connection_id(client: Any, ref: str) -> str:
     if "." in ref:
         project_slug = ref.split(".", 1)[0]
         project = next(
-            (p for p in client.projects.list() if (p.get("slug") or p.get("alias")) == project_slug), None,
+            (p for p in client.projects.list() if slug_of(p) == project_slug), None,
         )
         if project is None:
             raise GwenlakeException(f"No project '{project_slug}' (in ref '{ref}')")
         rows = [c for c in rows if c.get("project_id") == project["id"]]
-    match = next((c for c in rows if (c.get("slug") or c.get("alias")) == slug or c.get("id") == ref), None)
+    match = next((c for c in rows if slug_of(c) == slug or c.get("id") == ref), None)
     if match is None:
         raise GwenlakeException(f"No connection '{ref}' in the catalog")
     return match["id"]
@@ -559,14 +560,14 @@ def _serialize_df(df: Any, format: str) -> Tuple[bytes, str]:
 
 
 def _ref_to_sql_table(client: Any, ref: str) -> str:
-    """Best-effort: turn a bare dataset alias/id into '<project>.<dataset>'."""
+    """Best-effort: turn a bare dataset slug/id into '<project>.<dataset>'."""
     datasets = client.datasets.list()
-    ds = next((d for d in datasets if d.get("alias") == ref or d.get("id") == ref), None)
+    ds = next((d for d in datasets if slug_of(d) == ref or d.get("id") == ref), None)
     if ds is None:
         return ref
-    projects = {p["id"]: p["alias"] for p in client.projects.list()}
-    project_alias = projects.get(ds.get("parent_id"))
-    return f"{project_alias}.{ds['alias']}" if project_alias else ds["alias"]
+    projects = {p["id"]: slug_of(p) for p in client.projects.list()}
+    project_slug = projects.get(ds.get("parent_id"))
+    return f"{project_slug}.{slug_of(ds)}" if project_slug else slug_of(ds)
 
 
 def _split_path(filepath: str) -> Tuple[Optional[str], str]:
@@ -673,7 +674,7 @@ class FileSystem:
             if selector.search(filepath):
                 yield {**entry, "path": filepath, "filename": filepath.rsplit("/", 1)[-1]}
 
-    # Alias
+    # The same listing, under its other name
     files = ls
 
     def read(self, filepath: str) -> bytes:
@@ -1732,8 +1733,8 @@ class TransformConnection:
 # ---------------------------------------------------------------------------
 
 def _catalog_models() -> Dict[str, Dict[str, Any]]:
-    """The models the build engine resolved for this run, keyed by alias
-    (`CATALOG_MODELS`): ``{alias: {model_id, path, parameters, version}}`` where
+    """The models the build engine resolved for this run, keyed by slug
+    (`CATALOG_MODELS`): ``{slug: {model_id, path, parameters, version}}`` where
     ``path`` is the model's directory **in this checkout**. Empty outside a
     build."""
     import json
@@ -1749,18 +1750,18 @@ def _catalog_models() -> Dict[str, Dict[str, Any]]:
 
 
 def _resolve_model(client: Any, ref: str) -> Dict[str, Any]:
-    """Resolve ``"<project_alias>.<model_alias>"`` (or a bare alias / id) to the
+    """Resolve ``"<project_slug>.<model_slug>"`` (or a bare slug / id) to the
     model row, using the catalog's ``/mlmodels`` endpoint."""
-    alias = ref.split(".", 1)[1] if "." in ref else ref
-    project_alias = ref.split(".", 1)[0] if "." in ref else None
+    slug = ref.split(".", 1)[1] if "." in ref else ref
+    project_slug = ref.split(".", 1)[0] if "." in ref else None
 
     models = _catalog_get(client, "/mlmodels")
-    if project_alias:
-        project = next((p for p in client.projects.list() if p.get("alias") == project_alias), None)
+    if project_slug:
+        project = next((p for p in client.projects.list() if slug_of(p) == project_slug), None)
         if project is None:
-            raise GwenlakeException(f"No project with alias '{project_alias}' (in ref '{ref}')")
+            raise GwenlakeException(f"No project with slug '{project_slug}' (in ref '{ref}')")
         models = [m for m in models if m.get("project_id") == project["id"]]
-    match = next((m for m in models if m.get("alias") == alias or m.get("id") == ref), None)
+    match = next((m for m in models if slug_of(m) == slug or m.get("id") == ref), None)
     if match is None:
         raise GwenlakeException(
             f"No model '{ref}' in the catalog. Note that the catalog's /models "

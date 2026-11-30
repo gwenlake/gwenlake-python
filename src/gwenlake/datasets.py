@@ -1,7 +1,7 @@
 from typing import Any, Dict, List, Optional
 
 from gwenlake.client import ApiClient, AsyncApiClient, RequestOptions
-from gwenlake._resource import AsyncResource as _AR, Resource as _R
+from gwenlake._resource import AsyncResource as _AR, Resource as _R, slug_of
 
 
 class Datasets:
@@ -121,7 +121,7 @@ class Datasets:
         return _R(self._client)._json("POST", f"/datasets/{id}/search", json=body)
 
     def resolve(self, ref: str) -> str:
-        """The id of ``"<project alias>.<dataset alias>"`` (an id is returned as is)."""
+        """The id of ``"<project slug>.<dataset slug>"`` (an id is returned as is)."""
         if ref.startswith("res.dataset."):
             return ref
         return resolve_dataset_id(self._client, ref)
@@ -235,35 +235,35 @@ class AsyncDatasets:
 
 
 def resolve_dataset_id(client: ApiClient, ref: str) -> str:
-    """``"<project alias>.<dataset alias>"`` -> dataset id, through the listings."""
+    """``"<project slug>.<dataset slug>"`` -> dataset id, through the listings."""
     from gwenlake.exceptions import GwenlakeException
 
-    project_alias, _, dataset_alias = ref.partition(".")
-    if not dataset_alias:
+    project_slug, _, dataset_slug = ref.partition(".")
+    if not dataset_slug:
         raise GwenlakeException(f"'{ref}' is not a '<project>.<dataset>' reference")
     r = _R(client)
-    project = next((p for p in r._list("GET", "/filesystem/projects") if p.get("alias") == project_alias or p.get("slug") == project_alias), None)
+    project = next((p for p in r._list("GET", "/filesystem/projects") if slug_of(p) == project_slug), None)
     if project is None:
-        raise GwenlakeException(f"No project '{project_alias}'")
+        raise GwenlakeException(f"No project '{project_slug}'")
     dataset = next((d for d in r._list("GET", "/datasets", params={"project_id": project["id"]})
-                    if d.get("alias") == dataset_alias or d.get("slug") == dataset_alias), None)
+                    if slug_of(d) == dataset_slug), None)
     if dataset is None:
-        raise GwenlakeException(f"No dataset '{dataset_alias}' in project '{project_alias}'")
+        raise GwenlakeException(f"No dataset '{dataset_slug}' in project '{project_slug}'")
     return dataset["id"]
 
 
 async def resolve_dataset_id_async(client: AsyncApiClient, ref: str) -> str:
     from gwenlake.exceptions import GwenlakeException
 
-    project_alias, _, dataset_alias = ref.partition(".")
-    if not dataset_alias:
+    project_slug, _, dataset_slug = ref.partition(".")
+    if not dataset_slug:
         raise GwenlakeException(f"'{ref}' is not a '<project>.<dataset>' reference")
     r = _AR(client)
-    project = next((p for p in await r._list("GET", "/filesystem/projects") if p.get("alias") == project_alias or p.get("slug") == project_alias), None)
+    project = next((p for p in await r._list("GET", "/filesystem/projects") if slug_of(p) == project_slug), None)
     if project is None:
-        raise GwenlakeException(f"No project '{project_alias}'")
+        raise GwenlakeException(f"No project '{project_slug}'")
     dataset = next((d for d in await r._list("GET", "/datasets", params={"project_id": project["id"]})
-                    if d.get("alias") == dataset_alias or d.get("slug") == dataset_alias), None)
+                    if slug_of(d) == dataset_slug), None)
     if dataset is None:
-        raise GwenlakeException(f"No dataset '{dataset_alias}' in project '{project_alias}'")
+        raise GwenlakeException(f"No dataset '{dataset_slug}' in project '{project_slug}'")
     return dataset["id"]

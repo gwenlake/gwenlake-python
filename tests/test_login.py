@@ -104,10 +104,21 @@ def test_login_trades_the_sign_in_for_a_session_of_one_organization(auth, monkey
     listing = CliRunner().invoke(cli.main, ["config", "list"]).output
     assert "login" in listing and "acme" in listing and "gs_secret" not in listing
 
-    # the session is the credential, bound by the platform: the profile's names are not sent again
-    credentials = Credentials.from_profile("default")
-    assert credentials.get_token().access_token == "gs_secret"
-    assert (credentials.organization, credentials.project) == (None, None)
+    # the session is the credential: the platform bound it to its organization
+    assert Credentials.from_profile("default").get_token().access_token == "gs_secret"
+
+
+def test_login_says_when_the_profile_already_holds_an_api_key(auth, monkeypatch):
+    signs_in(monkeypatch, platform("acme"))
+    assert "API key" not in CliRunner().invoke(cli.main, ["auth", "login"]).output
+
+    auth.pending = 0
+    auth.path.write_text("[default]\ntoken = sk-key\n")
+    result = CliRunner().invoke(cli.main, ["auth", "login"])
+    assert result.exit_code == 0, result.output
+    assert "also holds an API key" in result.output and "sk-key" not in result.output
+    saved = profile(auth)
+    assert saved["token"] == "sk-key" and saved["session_token"] == "gs_secret"
 
 
 def test_no_browser_only_prints_the_address(auth, monkeypatch):
@@ -125,27 +136,15 @@ def test_an_expired_session_says_to_login_again(auth):
         Credentials.from_profile("default").get_token()
 
 
-def test_the_session_is_used_then_renewed(auth):
-    auth.path.write_text(f"[default]\ntoken = sk-key\nrefresh_token = refresh-1\naccess_token = access-0\nexpires_at = {int(time.time()) + 300}\n")
-    credentials = Credentials.from_profile("default")
-    assert credentials.is_configured and credentials.get_token().access_token == "access-0" and auth.refreshes == 0
-    # the access token has run out: one refresh, written back for the next process
-    credentials._expires_at = time.time() - 1
-    assert credentials.get_token().access_token == "access-1"
-    assert credentials.get_token().access_token == "access-1" and auth.refreshes == 1
-    saved = profile(auth)
-    assert saved["access_token"] == "access-1" and saved["refresh_token"] == "refresh-2" and saved["token"] == "sk-key"
+def test_a_sign_in_kept_by_an_older_version_is_no_longer_a_credential(auth):
+    """Before sessions, `auth login` kept the sign-in itself, good for every
+    organization. It is not read any more: the profile's key, if any, is what
+    is left, and `auth login` or `auth logout` clears the rest."""
+    auth.path.write_text("[default]\nrefresh_token = refresh-1\naccess_token = a\nexpires_at = 9999999999\n")
+    assert not Credentials.from_profile("default").is_configured and not auth.calls
 
-
-def test_an_ended_session_says_to_login_again(auth):
-    auth.path.write_text("[default]\nrefresh_token = refresh-1\n")
-    auth.valid = False
-    with pytest.raises(GwenlakeException, match="gwenlake auth login"):
-        Credentials.from_profile("default").get_token()
-
-
-def test_logout_forgets_the_session_and_keeps_the_rest(auth):
-    auth.path.write_text("[default]\ntoken = sk-key\nbase_url = https://acme.gwenlakeatlas.com/api/v1\nrefresh_token = refresh-1\naccess_token = a\nexpires_at = 1\n")
+    auth.path.write_text("[default]\ntoken = sk-key\nbase_url = https://acme.gwenlakeatlas.com/api/v1\nrefresh_token = refresh-1\naccess_token = a\nexpires_at = 9999999999\n")
+    assert Credentials.from_profile("default").get_token().access_token == "sk-key"
     result = CliRunner().invoke(cli.main, ["auth", "logout"])
     assert result.exit_code == 0, result.output
     assert auth.calls[-1][0].endswith("/revoke") and auth.calls[-1][1]["token"] == "refresh-1"
@@ -225,27 +224,17 @@ def test_the_sessions_are_listed_and_ended(monkeypatch):
     assert api.paths()[-1] == "DELETE /users/me/sessions/ses.1"
 
 
-# -- where the platform opens no session: the sign-in is kept, and named -----------
-
-def test_a_platform_without_sessions_keeps_the_sign_in_named_after_the_organization(auth, monkeypatch):
-    signs_in(monkeypatch, platform("acme", sessions=False, projects=("sales",)))
-    result = CliRunner().invoke(cli.main, ["auth", "login", "--project", "sales"])
-    assert result.exit_code == 0, result.output
-    assert "does not open sessions" in result.output
-    saved = profile(auth)
-    assert saved["refresh_token"] == "refresh-1" and saved["access_token"] == "access-0" and "session_token" not in saved
-    assert (saved["organization"], saved["project"]) == ("acme", "sales")
-    credentials = Credentials.from_profile("default")
-    assert (credentials.organization, credentials.project) == ("acme", "sales")
-    assert not [c for c in auth.calls if c[0].endswith("/revoke")]
-
-
-def test_a_user_without_an_organization_keeps_the_sign_in(auth, monkeypatch):
-    signs_in(monkeypatch, platform())
-    result = CliRunner().invoke(cli.main, ["auth", "login"])
-    assert result.exit_code == 0, result.output
-    saved = profile(auth)
-    assert saved["refresh_token"] == "refresh-1" and "organization" not in saved
+def test_without_a_session_to_open_nothing_is_kept(auth, monkeypatch):
+    """No organization, or a platform from before sessions: the sign-in is not
+    a credential to fall back on. It is revoked, and the profile is untouched."""
+    auth.path.write_text("[default]\ntoken = sk-key\n")
+    for api, said in ((platform(), "no organization"), (platform("acme", sessions=False), "does not open sessions")):
+        auth.pending, auth.calls[:] = 0, []
+        signs_in(monkeypatch, api)
+        result = CliRunner().invoke(cli.main, ["auth", "login"])
+        assert result.exit_code != 0 and said in result.output
+        assert auth.calls[-1][0].endswith("/revoke") and auth.calls[-1][1]["token"] == "refresh-1"
+        assert profile(auth) == {"token": "sk-key"}
 
 
 def test_the_client_sends_the_organization_and_project_it_is_told(auth, monkeypatch):
@@ -261,12 +250,11 @@ def test_the_client_sends_the_organization_and_project_it_is_told(auth, monkeypa
 
     monkeypatch.delenv("GWENLAKE_ORGANIZATION", raising=False)
     monkeypatch.delenv("GWENLAKE_PROJECT", raising=False)
+    # the names a profile keeps beside its credential are not what confines it: nothing is sent for them
     write_profile("default", {"token": "sk_test", "organization": "acme", "project": "sales"})
-    assert sent(Gwenlake(profile="default")) == ("acme", "sales")
-    assert sent(Gwenlake(profile="default", organization="globex", project="")) == ("globex", None)
-    assert sent(Gwenlake(profile="default", organization="")) == (None, "sales")  # set aside, explicitly
-    assert sent(Gwenlake(api_key="sk_test")) == (None, None)
+    assert sent(Gwenlake(profile="default")) == (None, None)
+    assert sent(Gwenlake(profile="default", organization="globex", project="ops")) == ("globex", "ops")
     monkeypatch.setenv("GWENLAKE_ORGANIZATION", "initech")
     monkeypatch.setenv("GWENLAKE_PROJECT", "ops")
     assert sent(Gwenlake(profile="default")) == ("initech", "ops")
-    assert sent(Gwenlake(api_key="sk_test")) == ("initech", "ops")
+    assert sent(Gwenlake(api_key="sk_test", organization="", project="")) == (None, None)  # set aside, explicitly
