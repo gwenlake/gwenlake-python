@@ -6,7 +6,7 @@ from typing import Optional, Dict, Any, Iterator, AsyncIterator, Union, IO, Tupl
 from urllib.parse import quote
 
 from gwenlake.version import __version__
-from gwenlake.constants import DEFAULT_BASE_URL, DEFAULT_MAX_RETRIES, DEFAULT_TIMEOUT, DEFAULT_CONNECTION_LIMITS, GWENLAKE_TENANT_URL, KNOWN_ENDPOINTS, TENANT_NAME
+from gwenlake.constants import ORGANIZATION_HEADER, PROJECT_HEADER, DEFAULT_BASE_URL, DEFAULT_MAX_RETRIES, DEFAULT_TIMEOUT, DEFAULT_CONNECTION_LIMITS, GWENLAKE_TENANT_URL, KNOWN_ENDPOINTS, TENANT_NAME
 from gwenlake.credentials import Credentials
 
 
@@ -62,12 +62,16 @@ class BaseApiClient:
         base_url: str,
         credentials: Optional[Credentials] = None,
         user_token: Optional[str] = None,
+        organization: Optional[str] = None,
+        project: Optional[str] = None,
         max_retries: int = DEFAULT_MAX_RETRIES,
         timeout: int = DEFAULT_TIMEOUT,
     ):
+        self._project = project
         self._base_url = base_url
         self._credentials = credentials
         self._user_token = user_token
+        self._organization = organization
         self._max_retries = max_retries
         self._timeout = timeout
 
@@ -86,6 +90,10 @@ class BaseApiClient:
             headers["x-user"] = self._user_token
         elif self._credentials is not None:
             headers["Authorization"] = "Bearer " + self._credentials.get_token().access_token
+        if self._organization:
+            headers[ORGANIZATION_HEADER] = self._organization
+        if self._project:
+            headers[PROJECT_HEADER] = self._project
 
         if request_info.headers:
             for key, value in request_info.headers.items():
@@ -121,6 +129,8 @@ class ApiClient(BaseApiClient):
         base_url: str,
         credentials: Optional[Credentials] = None,
         user_token: Optional[str] = None,
+        organization: Optional[str] = None,
+        project: Optional[str] = None,
         max_retries: int = DEFAULT_MAX_RETRIES,
         timeout: int = DEFAULT_TIMEOUT,
     ):
@@ -128,6 +138,8 @@ class ApiClient(BaseApiClient):
             base_url=base_url,
             credentials=credentials,
             user_token=user_token,
+            organization=organization,
+            project=project,
             max_retries=max_retries,
             timeout=timeout
         )
@@ -190,6 +202,8 @@ class AsyncApiClient(BaseApiClient):
         base_url: str,
         credentials: Optional[Credentials] = None,
         user_token: Optional[str] = None,
+        organization: Optional[str] = None,
+        project: Optional[str] = None,
         max_retries: int = DEFAULT_MAX_RETRIES,
         timeout: int = DEFAULT_TIMEOUT,
     ):
@@ -197,6 +211,8 @@ class AsyncApiClient(BaseApiClient):
             base_url=base_url,
             credentials=credentials,
             user_token=user_token,
+            organization=organization,
+            project=project,
             max_retries=max_retries,
             timeout=timeout
         )
@@ -379,6 +395,29 @@ def _resolve_base_url(base_url: Optional[str] = None, credentials: Optional[Cred
     return normalise_base_url(chosen)
 
 
+def _resolve_organization(organization: Optional[str] = None, credentials: Optional[Credentials] = None) -> Optional[str]:
+    """The organization the client confines itself to, in order: the explicit
+    `organization`, `GWENLAKE_ORGANIZATION`, the one of the credentials
+    profile (written by `gwenlake auth login`). `None` — or an explicit empty
+    string, which sets the others aside — is no confinement: the credentials
+    reach every organization their user belongs to."""
+    if organization is not None:
+        return organization.strip() or None
+    chosen = (os.environ.get("GWENLAKE_ORGANIZATION")
+              or (getattr(credentials, "organization", None) if credentials is not None else None))
+    return (chosen or "").strip() or None
+
+
+def _resolve_project(project: Optional[str] = None, credentials: Optional[Credentials] = None) -> Optional[str]:
+    """The project the client confines itself to, resolved like the
+    organization: the explicit `project`, `GWENLAKE_PROJECT`, the profile's."""
+    if project is not None:
+        return project.strip() or None
+    chosen = (os.environ.get("GWENLAKE_PROJECT")
+              or (getattr(credentials, "project", None) if credentials is not None else None))
+    return (chosen or "").strip() or None
+
+
 def _resolve_user_token(user_token: Optional[str] = None) -> Optional[str]:
     """A pre-validated `x-user` identity for internal, in-cluster callers.
 
@@ -396,7 +435,12 @@ class Gwenlake:
     the Gwenlake Atlas catalog (projects, datasets, files, SQL, transforms,
     builds, schedules, lineage, repositories, models, agents...).
 
-    `resolve(ref)` turns a ``"<project>.<dataset>"`` reference into a dataset id."""
+    `resolve(ref)` turns a ``"<project>.<dataset>"`` reference into a dataset id.
+
+    `organization` (a slug; else ``GWENLAKE_ORGANIZATION``, else the profile's)
+    confines the client to one organization of its user, and `project` (a slug
+    of that organization; else ``GWENLAKE_PROJECT``, else the profile's) to one
+    project of it."""
 
     def resolve(self, ref: str) -> str:
         """The dataset id behind ``"<project alias>.<dataset alias>"`` (ids pass through)."""
@@ -438,6 +482,8 @@ class Gwenlake:
         profile: Optional[str] = None,
         user_token: Optional[str] = None,
         base_url: Optional[str] = None,
+        organization: Optional[str] = None,
+        project: Optional[str] = None,
         timeout: Optional[float] = DEFAULT_TIMEOUT,
         max_retries: int = DEFAULT_MAX_RETRIES,
     ) -> None:
@@ -448,10 +494,14 @@ class Gwenlake:
             else _resolve_credentials(api_key=api_key, credentials=credentials, profile=profile)
         )
         self._base_url = _resolve_base_url(base_url, self._credentials)
+        self._organization = _resolve_organization(organization, self._credentials)
+        self._project = _resolve_project(project, self._credentials)
         self._client = ApiClient(
             base_url=self._base_url,
             credentials=self._credentials,
             user_token=self._user_token,
+            organization=self._organization,
+            project=self._project,
             max_retries=max_retries,
             timeout=timeout,
         )
@@ -505,6 +555,8 @@ class AsyncGwenlake:
         profile: Optional[str] = None,
         user_token: Optional[str] = None,
         base_url: Optional[str] = None,
+        organization: Optional[str] = None,
+        project: Optional[str] = None,
         timeout: Optional[float] = DEFAULT_TIMEOUT,
         max_retries: int = DEFAULT_MAX_RETRIES,
     ) -> None:
@@ -515,10 +567,14 @@ class AsyncGwenlake:
             else _resolve_credentials(api_key=api_key, credentials=credentials, profile=profile)
         )
         self._base_url = _resolve_base_url(base_url, self._credentials)
+        self._organization = _resolve_organization(organization, self._credentials)
+        self._project = _resolve_project(project, self._credentials)
         self._client = AsyncApiClient(
             base_url=self._base_url,
             credentials=self._credentials,
             user_token=self._user_token,
+            organization=self._organization,
+            project=self._project,
             max_retries=max_retries,
             timeout=timeout,
         )

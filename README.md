@@ -100,6 +100,8 @@ client = Gwenlake(profile="acme")   # the one of `gwenlake auth login --profile 
 | `--profile NAME` | the profile that keeps the session (default: `default`) |
 | `--host NAME` | the platform to sign in to when it is not the default: a tenant's name (`acme`), a host or a URL; remembered by the profile |
 | `--no-browser` | only print the address — a remote shell, a container: open it on any device |
+| `--organization SLUG` | the organization the session is for, when you belong to several (asked at the prompt otherwise; the only one is taken by itself) |
+| `--project SLUG` | keep the session to one project of that organization |
 | `--authority URL`, `--client-id ID` | a platform with its own identity provider: its OpenID issuer and the OAuth client of the command line there (also `GWENLAKE_AUTH_URL`, `GWENLAKE_AUTH_CLIENT_ID`); remembered by the profile |
 
 ```sh
@@ -108,6 +110,39 @@ gwenlake --profile acme datasets list
 gwenlake auth login --no-browser                # a remote shell: only prints the address
 gwenlake auth logout --profile acme
 ```
+
+A session is opened for **one organization**. Signing in proves who you are,
+for every organization you belong to; `auth login` trades that, at once, for a
+session the platform binds to the organization you choose, and keeps only the
+session. The profile then reads:
+
+```ini
+[default]
+session_token = gs_...
+session_expires_at = 1893456000
+organization = acme
+```
+
+The organization is part of the session, not of the request: whatever a
+command sends, that token answers for `acme` and nothing else, and a copy of
+the file gives no more. `--project` keeps it to one project of the
+organization. A session lasts 30 days, then `auth login` again; to work in
+another organization, sign in again or keep one profile per organization.
+
+```sh
+gwenlake auth login --organization acme                    # one of your organizations
+gwenlake auth login --organization acme --project sales --profile sales
+gwenlake auth sessions                                     # the sessions opened in your name
+gwenlake auth revoke ses.1a2b3c4d5e6f7a8b                  # end one of them
+```
+
+On a platform that does not open sessions yet, the profile keeps the sign-in
+itself and names the organization with every request (`X-Gwenlake-Organization`,
+`X-Gwenlake-Project`): that keeps a run inside its organization, without
+limiting the sign-in, which stays yours everywhere. The same two can be set by
+hand with any credential — `Gwenlake(organization="acme", project="sales")`,
+`GWENLAKE_ORGANIZATION` / `GWENLAKE_PROJECT` — and an empty string sets the
+profile's aside.
 
 Which credentials win:
 

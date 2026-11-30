@@ -8,6 +8,7 @@ from typing import Any, List, Optional, Dict
 from dataclasses import dataclass, field
 
 from gwenlake.constants import TENANT_NAME
+from gwenlake.exceptions import GwenlakeException
 from gwenlake.flow import ClientOAuthFlowProvider, DeviceOAuthFlow
 from gwenlake.token import OAuthToken, OAuthTokenResponse
 
@@ -46,8 +47,25 @@ class Credentials:
         authority: Optional[str] = None,
         expires_at: Optional[float] = None,
         profile: Optional[str] = None,
+        organization: Optional[str] = None,
+        project: Optional[str] = None,
+        session_expires_at: Optional[float] = None,
     ):
-        
+
+        #: The organization these credentials are confined to (its slug), when
+        #: the profile names one: `gwenlake auth login` writes it, the client
+        #: sends it with every request (`X-Gwenlake-Organization`) and the
+        #: catalog then grants nothing outside it. `None`: every organization
+        #: the user belongs to.
+        self.organization = organization
+        #: The same, one level down: the project (its slug) the profile is
+        #: confined to, sent as `X-Gwenlake-Project`. A project slug is unique
+        #: in its organization only, hence the organization beside it.
+        self.project = project
+        # When `token` is a session `gwenlake auth login` opened for one
+        # organization (`gs_...`): nothing renews it, so past this instant the
+        # answer is to sign in again rather than a 401 without a reason.
+        self._session_expires_at = float(session_expires_at or 0)
         self._token = OAuthToken(token=OAuthTokenResponse.from_token(token)) if token else None
         # A user's session (`gwenlake auth login`): `refresh_token` renews the access
         # token (`token`, good until `expires_at`), and what it becomes is
@@ -117,6 +135,9 @@ class Credentials:
         return SignOutResponse()
 
     def get_token(self) -> OAuthToken:
+        if self._session_expires_at and time.time() > self._session_expires_at:
+            where = f" of profile '{self._profile}'" if self._profile else ""
+            raise GwenlakeException(f"The session{where} has expired: sign in again with `gwenlake auth login`.")
         if self._login_flow is not None:
             with self._login_lock:
                 if self._token is None or time.time() > self._expires_at - 30:
@@ -191,6 +212,10 @@ class Credentials:
         ``endpoint``) holding a URL, ``https://atlas.example.com/api/v1`` — a
         URL is accepted under any of these keys, ``base_url`` winning. Returns
         ``None`` when the file or the requested profile does not exist.
+
+        ``organization`` holds the slug of the organization the profile is
+        confined to (see :attr:`organization`), and ``project``, optionally,
+        the slug of the one project of it the profile reaches.
         """
         config_path = cls._default_config_path()
 
@@ -216,12 +241,28 @@ class Credentials:
             base_url, hostname = base_url or hostname, None
         token_uri = f"{hostname}{TOKEN_REQUEST_PATH}" if hostname else None
 
+        organization = (info.get("organization") or "").strip() or None
+        project = (info.get("project") or "").strip() or None
+
         scopes = info.get("scopes")
         if scopes:
             scopes = [s.strip() for s in scopes.split(",") if s.strip()]
 
         # A session opened by `gwenlake auth login` wins over the profile's API key
-        # for as long as it is there (`gwenlake auth logout` removes it).
+        # for as long as it is there (`gwenlake auth logout` removes it). It is
+        # bound to its organization by the platform: `organization` / `project`
+        # stay in the profile for whoever reads it, and are not sent again.
+        if info.get("session_token"):
+            try:
+                session_expires_at = float(info.get("session_expires_at") or 0)
+            except ValueError:
+                session_expires_at = 0
+            return cls(token=info.get("session_token"), base_url=base_url, profile=profile,
+                       session_expires_at=session_expires_at)
+
+        # The sign-in itself, kept when the platform opens no session (an older
+        # one) or the user has no organization yet: good for every organization,
+        # and confined by the `organization` / `project` named beside it only.
         if info.get("refresh_token"):
             try:
                 expires_at = float(info.get("expires_at") or 0)
@@ -236,6 +277,8 @@ class Credentials:
                 client_id=(info.get("client_id") or None) if not info.get("client_secret") else None,
                 base_url=base_url,
                 profile=profile,
+                organization=organization,
+                project=project,
             )
 
         return cls(
@@ -248,11 +291,21 @@ class Credentials:
             client_id=info.get("client_id"),
             client_secret=info.get("client_secret"),
             scopes=scopes,
+            organization=organization,
+            project=project,
         )
 
 
-#: What a session adds to a profile, and `gwenlake auth logout` takes away.
+#: What a session adds to a profile, and `gwenlake auth logout` takes away:
+#: the session the platform opened for one organization, or — where it opens
+#: none — the sign-in itself.
+BOUND_SESSION_KEYS = ("session_token", "session_expires_at")
 SESSION_KEYS = ("refresh_token", "access_token", "expires_at")
+
+#: The organization a session was opened for, beside it in the profile — and
+#: the project, when it was opened for one project only.
+ORGANIZATION_KEY = "organization"
+PROJECT_KEY = "project"
 
 
 def session_values(token_response: Dict[str, Any], refresh_token: Optional[str] = None) -> Dict[str, str]:

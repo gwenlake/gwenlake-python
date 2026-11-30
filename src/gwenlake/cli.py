@@ -123,7 +123,8 @@ class Session:
             raise click.ClickException(str(exc))
 
 
-def make_client(*, profile: Optional[str] = None, api_key: Optional[str] = None, base_url: Optional[str] = None) -> Gwenlake:
+def make_client(*, profile: Optional[str] = None, api_key: Optional[str] = None, base_url: Optional[str] = None,
+                organization: Optional[str] = None, project: Optional[str] = None) -> Gwenlake:
     """Build the client the way the docstring says; a `.env` of the current
     directory counts as environment."""
     try:
@@ -133,7 +134,7 @@ def make_client(*, profile: Optional[str] = None, api_key: Optional[str] = None,
     except ImportError:  # pragma: no cover
         pass
     try:
-        return Gwenlake(profile=profile, api_key=api_key, base_url=base_url)
+        return Gwenlake(profile=profile, api_key=api_key, base_url=base_url, organization=organization, project=project)
     except GwenlakeException as exc:
         raise click.ClickException(f"{exc} (sign in with `gwenlake auth login`, or set GWENLAKE_API_KEY, pass --api-key, or create a profile: gwenlake config set-profile)")
 
@@ -204,17 +205,26 @@ def auth() -> None:
 @click.option("--authority", default=None, envvar="GWENLAKE_AUTH_URL",
               help="OpenID issuer to sign in at, when the platform has its own (default: the profile's, else Gwenlake's).")
 @click.option("--client-id", default=None, envvar="GWENLAKE_AUTH_CLIENT_ID", help="OAuth client of the command line there.")
+@click.option("--organization", default=None, help="The organization to work in, by its slug, when you belong to several (asked otherwise).")
+@click.option("--project", default=None, help="Keep the session to one project of that organization, by its slug.")
 @pass_session
-def auth_login(s: Session, host: Optional[str], no_browser: bool, authority: Optional[str], client_id: Optional[str]) -> None:
+def auth_login(s: Session, host: Optional[str], no_browser: bool, authority: Optional[str], client_id: Optional[str],
+               organization: Optional[str], project: Optional[str]) -> None:
     """Sign in through the browser; the session replaces an API key.
 
     The session is kept in the profile (`--profile`, else `default`) of
     ~/.gwenlake/credentials and renewed by itself. With --host, the profile
-    also remembers the platform it is for."""
+    also remembers the platform it is for.
+
+    A session is opened for one organization: the platform binds it to that
+    organization, the profile remembers its slug, and the commands run with it
+    reach nothing outside. Sign in again, or under another --profile, to work
+    in another. With --project the session is kept to that one project."""
     import webbrowser
 
     from gwenlake.client import normalise_base_url
-    from gwenlake.credentials import session_values, write_profile
+    from gwenlake.credentials import (BOUND_SESSION_KEYS, ORGANIZATION_KEY, PROJECT_KEY, SESSION_KEYS,
+                                      session_values, write_profile)
     from gwenlake.flow import DeviceOAuthFlow
 
     profile = s.profile or "default"
@@ -242,45 +252,159 @@ def auth_login(s: Session, host: Optional[str], no_browser: bool, authority: Opt
             pass
     click.echo("Waiting for the sign-in to be approved...", err=True)
     tokens = flow.wait(device)
-    if not tokens.get("refresh_token"):
-        raise click.ClickException("the sign-in server gave no refresh token: the session could not be kept")
 
-    values: Dict[str, Optional[str]] = dict(session_values(tokens))
-    # kept only when they are not the defaults, so a default can change
-    values["authority"] = authority
-    values["client_id"] = client_id
-    values["base_url"] = base_url
-    path = write_profile(profile, values)
-
+    # The sign-in token is good for every organization of its user. It is used
+    # here, to choose one and open a session bound to it, and not kept.
+    existing = Credentials.from_profile(profile)
+    endpoint = base_url or (existing.base_url if existing is not None else None)
     try:
-        user = make_client(profile=profile, base_url=base_url).users.me()
+        client = make_client(api_key=tokens["access_token"], base_url=endpoint, organization="", project="")
+        user = client.users.me()
     except Exception as exc:
-        raise click.ClickException(f"signed in, and the session is in profile '{profile}' of {path}, "
-                                   f"but the API did not accept it: {exc}")
+        raise click.ClickException(f"signed in, but the API did not accept the sign-in: {exc}")
     who = (user.get("email") or user.get("id") or "") if isinstance(user, dict) else ""
-    click.echo(f"Signed in{' as ' + who if who else ''} (profile '{profile}' of {path}).")
+    chosen = _choose_organization(client, organization)
+    if project:
+        _check_project(client, chosen, project)
+
+    # kept only when they are not the defaults, so a default can change
+    values: Dict[str, Optional[str]] = {"authority": authority, "client_id": client_id, "base_url": base_url}
+    opened = _open_session(client, chosen, project) if chosen else None
+    if opened is not None:
+        values.update({"session_token": opened["token"], "session_expires_at": _epoch(opened.get("expires_at")),
+                       ORGANIZATION_KEY: chosen, PROJECT_KEY: project})
+        path = write_profile(profile, values, remove=SESSION_KEYS + (PROJECT_KEY,))
+        if tokens.get("refresh_token"):
+            flow.revoke(tokens["refresh_token"])  # the sign-in has done its part
+    else:
+        # No session to open: the user has no organization yet, or this
+        # platform does not open sessions. The sign-in is what the profile
+        # keeps, named after the organization chosen when there is one.
+        if not tokens.get("refresh_token"):
+            raise click.ClickException("the sign-in server gave no refresh token: the session could not be kept")
+        values.update(session_values(tokens))
+        values.update({ORGANIZATION_KEY: chosen, PROJECT_KEY: project if chosen else None})
+        path = write_profile(profile, values, remove=BOUND_SESSION_KEYS + (ORGANIZATION_KEY, PROJECT_KEY))
+        if chosen:
+            click.echo("note: this platform does not open sessions for one organization yet: the profile keeps the "
+                       f"sign-in, which is yours everywhere, and its commands name '{chosen}'.", err=True)
+    where = f", in organization {chosen}" if chosen else ""
+    where += f", project {project} only" if chosen and project else ""
+    click.echo(f"Signed in{' as ' + who if who else ''}{where} (profile '{profile}' of {path}).")
     if not s.profile and os.environ.get("GWENLAKE_API_KEY"):
         click.echo("note: GWENLAKE_API_KEY is set and comes before the default profile; "
                    "unset it, or pass --profile default, to use this session.", err=True)
+
+
+def _interactive() -> bool:
+    return sys.stdin.isatty()
+
+
+def _choose_organization(client: Gwenlake, asked: Optional[str]) -> Optional[str]:
+    """The slug of the organization a new session is for: the one asked for,
+    the only one there is, or the one picked at the prompt. `None` when the
+    user belongs to none yet. With several and nobody to ask, the sign-in
+    stops there: a session is for one organization, not for a guess."""
+    try:
+        slugs = sorted(o.get("slug") or o.get("alias") or o["id"] for o in client.organizations.list())
+    except Exception as exc:
+        raise click.ClickException(f"signed in, but your organizations could not be listed: {exc}; nothing was kept")
+    if asked:
+        if asked not in slugs:
+            raise click.ClickException(f"signed in, but you belong to no organization '{asked}' "
+                                       f"(yours: {', '.join(slugs) or 'none'}); nothing was kept")
+        return asked
+    if len(slugs) <= 1:
+        return slugs[0] if slugs else None
+    if not _interactive():
+        raise click.ClickException(f"you belong to several organizations ({', '.join(slugs)}): "
+                                   "sign in with --organization to say which one the session is for")
+    return click.prompt("Organization to work in", type=click.Choice(slugs), err=True)
+
+
+def _open_session(client: Gwenlake, organization: str, project: Optional[str]) -> Optional[Dict[str, Any]]:
+    """The session the platform opens for `organization` — `None` when it has
+    no such route (a platform from before sessions)."""
+    import platform
+
+    from gwenlake.version import __version__
+
+    try:
+        return client.users.open_session(organization, project=project,
+                                         name=f"gwenlake {__version__} on {platform.node() or 'an unnamed host'}")
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code in (404, 405):
+            return None
+        raise click.ClickException(f"signed in, but no session could be opened for '{organization}': {_api_error(exc)}")
+
+
+def _epoch(value: Any) -> Optional[str]:
+    """An ISO date of the API as the epoch seconds a profile keeps."""
+    if not value:
+        return None
+    try:
+        return str(int(datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()))
+    except ValueError:
+        return None
+
+
+def _check_project(client: Gwenlake, organization: Optional[str], project: str) -> None:
+    """Refuse a --project that names nothing in the organization chosen: the
+    profile would otherwise be confined to a project that is not there."""
+    if not organization:
+        raise click.ClickException("signed in, but --project needs an organization, and you belong to none; nothing was kept")
+    try:
+        organizations = {o.get("slug") or o.get("alias"): o["id"] for o in client.organizations.list()}
+        slugs = sorted(p.get("slug") or p.get("alias") or p["id"]
+                       for p in client.projects.list(organization_id=organizations[organization]))
+    except Exception as exc:
+        raise click.ClickException(f"signed in, but the projects of '{organization}' could not be listed to find '{project}': {exc}")
+    if project not in slugs:
+        raise click.ClickException(f"signed in, but '{organization}' has no project '{project}' you are a member of "
+                                   f"(yours: {', '.join(slugs) or 'none'}); nothing was kept")
 
 
 @auth.command("logout")
 @pass_session
 def auth_logout(s: Session) -> None:
     """End the session of `gwenlake auth login` and forget it."""
-    from gwenlake.credentials import SESSION_KEYS, write_profile
+    from gwenlake.credentials import BOUND_SESSION_KEYS, ORGANIZATION_KEY, PROJECT_KEY, SESSION_KEYS, write_profile
     from gwenlake.flow import DeviceOAuthFlow
 
     profile = s.profile or "default"
     parser = configparser.ConfigParser()
     parser.read(Credentials._default_config_path())
     info = parser[profile] if parser.has_section(profile) else {}
-    if not info.get("refresh_token"):
+    if info.get("session_token"):
+        try:
+            ended = bool(make_client(profile=profile, base_url=s.base_url).users.end_session("current"))
+        except Exception:  # the platform could not be told: the session ends there at its expiry
+            ended = False
+    elif info.get("refresh_token"):
+        client_id = info.get("client_id") if not info.get("client_secret") else None
+        ended = DeviceOAuthFlow(authority=info.get("authority"), client_id=client_id).revoke(info["refresh_token"])
+    else:
         raise click.ClickException(f"profile '{profile}' holds no session")
-    client_id = info.get("client_id") if not info.get("client_secret") else None
-    revoked = DeviceOAuthFlow(authority=info.get("authority"), client_id=client_id).revoke(info["refresh_token"])
-    write_profile(profile, remove=SESSION_KEYS)
-    click.echo(f"Signed out of profile '{profile}'" + ("" if revoked else " (the sign-in server could not be told: the session ends there by itself)"))
+    write_profile(profile, remove=BOUND_SESSION_KEYS + SESSION_KEYS + (ORGANIZATION_KEY, PROJECT_KEY))
+    click.echo(f"Signed out of profile '{profile}'" + ("" if ended else " (the server could not be told: the session ends there by itself)"))
+
+
+@auth.command("sessions")
+@pass_session
+@click.pass_context
+def auth_sessions(ctx: click.Context, s: Session) -> None:
+    """The sessions opened in your name, each with its organization — from a
+    session, that one alone. End one with `gwenlake auth revoke ID`."""
+    emit(ctx, s.client.users.sessions(), ("id", "organization", "project", "name", "last_used_at", "expires_at"))
+
+
+@auth.command("revoke")
+@click.argument("session_id")
+@pass_session
+def auth_revoke(s: Session, session_id: str) -> None:
+    """End one of your sessions, by its id (see `gwenlake auth sessions`)."""
+    s.client.users.end_session(session_id)
+    click.echo(f"Session {session_id} ended.")
 
 
 @main.group()
@@ -326,11 +450,13 @@ def config_list(ctx: click.Context, s: Session) -> None:
     for section in parser.sections():
         info = parser[section]
         token = info.get("token") or ""
-        rows.append({"profile": section, "auth": "login" if info.get("refresh_token") else "token" if token else ("oauth" if info.get("client_secret") else "none"),
+        rows.append({"profile": section, "auth": "login" if info.get("session_token") or info.get("refresh_token") else "token" if token else ("oauth" if info.get("client_secret") else "none"),
                      "token": (token[:6] + "..." + token[-4:]) if len(token) > 12 else ("***" if token else ""),
+                     "organization": info.get("organization") or "",
+                     "project": info.get("project") or "",
                      "base_url": info.get("base_url") or info.get("endpoint") or info.get("host") or "",
                      "hostname": info.get("hostname") or ""})
-    emit(ctx, rows, ("profile", "auth", "token", "base_url", "hostname"))
+    emit(ctx, rows, ("profile", "auth", "token", "organization", "project", "base_url", "hostname"))
 
 
 def probe_endpoint(url: str, token: Optional[str]) -> Optional[str]:

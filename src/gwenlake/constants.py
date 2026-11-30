@@ -49,3 +49,12 @@ GWENLAKE_AUTH_URL = "https://auth.gwenlake.com/realms/gwenlake"
 
 #: The public OAuth client of the command line (device authorization grant, PKCE).
 GWENLAKE_CLI_CLIENT_ID = "gwenlake-cli"
+
+#: The header naming the organization a client confines itself to (its slug).
+#: It only narrows what the credentials reach: the catalog grants nothing
+#: outside that organization, and refuses a name the user is not a member of.
+ORGANIZATION_HEADER = "X-Gwenlake-Organization"
+
+#: The same, one level down: the project (its slug, or its id) a client
+#: confines itself to. Also the project an inference call is charged to.
+PROJECT_HEADER = "X-Gwenlake-Project"
