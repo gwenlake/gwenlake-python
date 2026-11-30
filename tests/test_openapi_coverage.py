@@ -18,7 +18,6 @@ LEFT_OUT = {
     "/filesystem/projects/{...}/agents", "/filesystem/projects/{...}/applications",
     "/filesystem/projects/{...}/connections", "/filesystem/projects/{...}/repositories",
     "/filesystem/projects/{...}/schedules",      # the same listings exist as `<resource>.list(project_id=)`
-    "/users/me/sessions", "/users/me/sessions/{...}",  # sessions bound to an organization: `auth login` keeps the sign-in instead
 }
 
 

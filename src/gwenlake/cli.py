@@ -274,8 +274,8 @@ def auth() -> None:
 @click.option("--authority", default=None, envvar="GWENLAKE_AUTH_URL",
               help="OpenID issuer to sign in at, when the platform has its own (default: the profile's, else Gwenlake's).")
 @click.option("--client-id", default=None, envvar="GWENLAKE_AUTH_CLIENT_ID", help="OAuth client of the command line there.")
-@click.option("--organization", default=None, help="Keep the profile to one of your organizations, by its slug (default: all of them).")
-@click.option("--project", default=None, help="Keep the profile to one project, by its slug (with --organization when several of yours have a project of that name).")
+@click.option("--organization", default=None, help="Keep the profile to one of your organizations, by its slug; '' for none (asked otherwise, in a terminal).")
+@click.option("--project", default=None, help="Keep the profile to one project, by its slug; '' for none (asked otherwise, in a terminal).")
 @pass_session
 def auth_login(s: Session, host: Optional[str], no_browser: bool, authority: Optional[str], client_id: Optional[str],
                organization: Optional[str], project: Optional[str]) -> None:
@@ -285,19 +285,23 @@ def auth_login(s: Session, host: Optional[str], no_browser: bool, authority: Opt
     ~/.gwenlake/credentials and renewed by itself. With --host, the profile
     also remembers the platform it is for.
 
-    The session reaches every organization you belong to. --organization and
-    --project keep the profile to one of them: its commands then name it with
-    every request, and the platform answers for nothing outside. Sign in
-    again without them, or see `gwenlake config set-profile`, to change that."""
+    The session reaches every organization you belong to. The profile may be
+    kept to one organization, or one project: its commands then name it with
+    every request, and the platform answers for nothing outside. Both are
+    optional and asked once signed in — Enter keeps what the profile has —
+    unless given with --organization / --project, or without a terminal,
+    where what is not given stays as it is. `gwenlake config set-profile`
+    changes them without signing in again."""
     import webbrowser
 
     from gwenlake.client import normalise_base_url
-    from gwenlake.credentials import LEGACY_SESSION_KEYS, ORGANIZATION_KEY, PROJECT_KEY, session_values, write_profile
+    from gwenlake.credentials import ORGANIZATION_KEY, PROJECT_KEY, session_values, write_profile
     from gwenlake.flow import DeviceOAuthFlow
 
     profile = s.profile or "default"
     host = host or s.base_url
-    organization, project = organization or s.organization, project or s.project
+    organization = organization if organization is not None else s.organization
+    project = project if project is not None else s.project
     base_url = None
     if host:
         # as `config set-profile --base-url`: which prefix the host serves the API at
@@ -335,7 +339,7 @@ def auth_login(s: Session, host: Optional[str], no_browser: bool, authority: Opt
             user = client.users.me()
         except Exception as exc:
             raise click.ClickException(f"signed in, but the API did not accept the sign-in: {exc}; nothing was kept")
-        organization, project = _check_scope(client, organization, project)
+        organization, project = _check_scope(client, *_ask_scope(client, organization, project, known))
     except click.ClickException:
         flow.revoke(tokens["refresh_token"])
         raise
@@ -344,7 +348,7 @@ def auth_login(s: Session, host: Optional[str], no_browser: bool, authority: Opt
     path = write_profile(profile, {
         **session_values(tokens), "authority": authority, "client_id": client_id, "base_url": base_url,
         ORGANIZATION_KEY: organization, PROJECT_KEY: project,
-    }, remove=LEGACY_SESSION_KEYS + (ORGANIZATION_KEY, PROJECT_KEY))
+    }, remove=(ORGANIZATION_KEY, PROJECT_KEY))
     who = (user.get("email") or user.get("id") or "") if isinstance(user, dict) else ""
     where = (f", kept to organization {organization}" if organization else "") + (
         f"{',' if organization else ', kept to'} project {project}" if project else "")
@@ -356,6 +360,61 @@ def auth_login(s: Session, host: Optional[str], no_browser: bool, authority: Opt
     if not s.profile and os.environ.get("GWENLAKE_API_KEY"):
         click.echo("note: GWENLAKE_API_KEY is set and comes before the default profile; "
                    "unset it, or pass --profile default, to use this session.", err=True)
+
+
+def _interactive() -> bool:
+    return sys.stdin.isatty()
+
+
+def _ask_scope(client: Gwenlake, organization: Optional[str], project: Optional[str],
+               known: Any) -> Tuple[Optional[str], Optional[str]]:
+    """The organization and the project the profile is to be kept to: what
+    the options say (an empty one says none), else — as `aws configure` does —
+    what the user answers at the prompt, where Enter keeps what the profile
+    has and `-` removes it; with nobody to ask, what the profile has."""
+    had = ((known.get("organization") or "").strip() or None, (known.get("project") or "").strip() or None)
+    ask = _interactive()
+    if ask and (organization is None or project is None):
+        click.echo("\nThe profile may be kept to one organization, or one project (optional: "
+                   "Enter keeps the value in brackets, - removes it).", err=True)
+
+    def answer(label: str, current: Optional[str], names: List[str]) -> Optional[str]:
+        if names:
+            click.echo(f"Your {label.lower()}s: {', '.join(names)}", err=True)
+        while True:
+            said = click.prompt(f"{label} [{current or 'None'}]", default="", show_default=False, err=True).strip()
+            if not said:
+                return current
+            if said == "-":
+                return None
+            if not names or said in names:
+                return said
+            click.echo(f"no {label.lower()} '{said}' among yours", err=True)
+
+    def listed(call: Callable[[], List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+        try:  # a courtesy: the answer is checked afterwards anyway
+            return call() or []
+        except Exception:
+            return []
+
+    organizations: List[Dict[str, Any]] = []
+    if organization is None:
+        if ask:
+            organizations = listed(client.organizations.list)
+            organization = answer("Organization", had[0], sorted(slug_of(o) or o["id"] for o in organizations))
+        else:
+            organization = had[0]
+    organization = organization.strip() or None if organization else None
+    if project is None:
+        # the project the profile had belongs to the organization it had
+        current = had[1] if organization == had[0] else None
+        if ask:
+            organization_id = next((o["id"] for o in organizations if slug_of(o) == organization), None)
+            projects = listed(lambda: client.projects.list(organization_id=organization_id))
+            project = answer("Project", current, sorted({slug_of(p) or p["id"] for p in projects}))
+        else:
+            project = current
+    return organization, (project.strip() or None if project else None)
 
 
 def _check_scope(client: Gwenlake, organization: Optional[str],
@@ -404,21 +463,18 @@ def auth_logout(s: Session) -> None:
 
     The organization and the project the profile was kept to stay: they are
     the profile's, and apply to its API key as well."""
-    from gwenlake.credentials import LEGACY_SESSION_KEYS, SESSION_KEYS, write_profile
+    from gwenlake.credentials import SESSION_KEYS, write_profile
     from gwenlake.flow import DeviceOAuthFlow
 
     profile = s.profile or "default"
     parser = configparser.ConfigParser()
     parser.read(Credentials._default_config_path())
     info = parser[profile] if parser.has_section(profile) else {}
-    if info.get("refresh_token"):
-        client_id = info.get("client_id") if not info.get("client_secret") else None
-        revoked = DeviceOAuthFlow(authority=info.get("authority"), client_id=client_id).revoke(info["refresh_token"])
-    elif info.get("session_token"):  # kept by 0.35 / 0.36, no longer read: nothing here ends it
-        revoked = False
-    else:
+    if not info.get("refresh_token"):
         raise click.ClickException(f"profile '{profile}' holds no session")
-    write_profile(profile, remove=SESSION_KEYS + LEGACY_SESSION_KEYS)
+    client_id = info.get("client_id") if not info.get("client_secret") else None
+    revoked = DeviceOAuthFlow(authority=info.get("authority"), client_id=client_id).revoke(info["refresh_token"])
+    write_profile(profile, remove=SESSION_KEYS)
     click.echo(f"Signed out of profile '{profile}'" + ("" if revoked else " (the sign-in server could not be told: the session ends there by itself)"))
 
 

@@ -160,23 +160,6 @@ def test_logout_forgets_the_session_and_keeps_the_rest(auth):
     assert CliRunner().invoke(cli.main, ["auth", "logout"]).exit_code != 0
 
 
-def test_a_bound_session_of_an_older_version_is_no_longer_a_credential(auth, monkeypatch):
-    """0.35 and 0.36 kept a `gs_` session bound to one organization. It is
-    not read any more: the profile's key, if any, is what is left, and
-    `auth login` or `auth logout` clears the rest."""
-    auth.path.write_text("[default]\nsession_token = gs_old\nsession_expires_at = 9999999999\norganization = acme\n")
-    assert not Credentials.from_profile("default").is_configured
-    signs_in(monkeypatch, platform("acme"))
-    assert CliRunner().invoke(cli.main, ["auth", "login"]).exit_code == 0
-    saved = profile(auth)
-    assert "session_token" not in saved and "session_expires_at" not in saved and "organization" not in saved
-
-    auth.path.write_text("[default]\ntoken = sk-key\nsession_token = gs_old\nsession_expires_at = 9999999999\n")
-    assert Credentials.from_profile("default").get_token().access_token == "sk-key"
-    assert CliRunner().invoke(cli.main, ["auth", "logout"]).exit_code == 0
-    assert profile(auth) == {"token": "sk-key"}
-
-
 def test_whoami_is_me(monkeypatch):
     monkeypatch.setattr(cli, "make_client", lambda **kw: fake_client(FakeApi({("GET", "/users/me"): {"email": "ada@example.com"}})))
     assert "ada@example.com" in CliRunner().invoke(cli.main, ["whoami"]).output
@@ -206,8 +189,45 @@ def test_login_may_keep_the_profile_to_an_organization_and_a_project(auth, monke
     assert result.exit_code == 0, result.output
     assert (profile(auth)["organization"], profile(auth)["project"]) == ("acme", "sales")
 
-    # signing in without a scope takes the one there was away
+    # with nobody to ask, what is not given stays: the scope is the profile's
     assert CliRunner().invoke(cli.main, ["auth", "login"]).exit_code == 0
+    assert (profile(auth)["organization"], profile(auth)["project"]) == ("acme", "sales")
+    # another organization: the project of the former one goes
+    assert CliRunner().invoke(cli.main, ["auth", "login", "--organization", "globex"]).exit_code == 0
+    assert profile(auth)["organization"] == "globex" and "project" not in profile(auth)
+    # an empty option says none
+    assert CliRunner().invoke(cli.main, ["auth", "login", "--organization", ""]).exit_code == 0
+    assert "organization" not in profile(auth) and "project" not in profile(auth)
+
+
+def test_login_asks_for_the_scope_in_a_terminal(auth, monkeypatch):
+    """As `aws configure`: both are optional, Enter keeps what the profile
+    has, `-` removes it, and a name that is nobody's is asked again."""
+    signs_in(monkeypatch, platform("acme", "globex", projects=(("sales", "acme"), ("ops", "globex"))))
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+
+    result = CliRunner().invoke(cli.main, ["auth", "login"], input="\n\n")
+    assert result.exit_code == 0, result.output
+    assert "Your organizations: acme, globex" in result.output and "Organization [None]" in result.output
+    assert "organization" not in profile(auth) and "project" not in profile(auth)
+
+    auth.pending = 0
+    result = CliRunner().invoke(cli.main, ["auth", "login"], input="initech\nacme\nsales\n")
+    assert result.exit_code == 0, result.output
+    assert "no organization 'initech' among yours" in result.output and "Your projects: sales" in result.output
+    assert (profile(auth)["organization"], profile(auth)["project"]) == ("acme", "sales")
+
+    result = CliRunner().invoke(cli.main, ["auth", "login"], input="\n\n")
+    assert "Organization [acme]" in result.output and "Project [sales]" in result.output
+    assert (profile(auth)["organization"], profile(auth)["project"]) == ("acme", "sales")
+
+    # an option answers its question; the other is still asked
+    result = CliRunner().invoke(cli.main, ["auth", "login", "--organization", "globex"], input="ops\n")
+    assert result.exit_code == 0 and "Organization [" not in result.output, result.output
+    assert (profile(auth)["organization"], profile(auth)["project"]) == ("globex", "ops")
+
+    result = CliRunner().invoke(cli.main, ["auth", "login"], input="-\n\n")
+    assert result.exit_code == 0, result.output
     assert "organization" not in profile(auth) and "project" not in profile(auth)
 
 

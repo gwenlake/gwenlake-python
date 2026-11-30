@@ -274,9 +274,6 @@ class Credentials:
 
 #: What a session adds to a profile, and `gwenlake auth logout` takes away.
 SESSION_KEYS = ("refresh_token", "access_token", "expires_at")
-#: The session bound to one organization that `auth login` kept in 0.35 and
-#: 0.36 (`gs_...`). Not read any more; `auth login` and `auth logout` clear it.
-LEGACY_SESSION_KEYS = ("session_token", "session_expires_at")
 
 #: The organization, and the project, a profile keeps its client to.
 ORGANIZATION_KEY = "organization"

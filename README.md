@@ -99,8 +99,8 @@ client = Gwenlake(profile="acme")   # the one of `gwenlake auth login --profile 
 | `--profile NAME` | the profile that keeps the session (default: `default`) |
 | `--host NAME` | the platform to sign in to when it is not the default: a tenant's name (`acme`), a host or a URL; remembered by the profile |
 | `--no-browser` | only print the address — a remote shell, a container: open it on any device |
-| `--organization SLUG` | keep the profile to one of your organizations (default: all of them) |
-| `--project SLUG` | keep the profile to one project; with `--organization` when several of yours have a project of that name |
+| `--organization SLUG` | keep the profile to one of your organizations, without being asked (`""`: none) |
+| `--project SLUG` | keep the profile to one project, without being asked (`""`: none) |
 | `--authority URL`, `--client-id ID` | a platform with its own identity provider: its OpenID issuer and the OAuth client of the command line there (also `GWENLAKE_AUTH_URL`, `GWENLAKE_AUTH_CLIENT_ID`); remembered by the profile |
 
 ```sh
@@ -111,7 +111,21 @@ gwenlake auth logout --profile acme
 ```
 
 The session is yours: it reaches every organization you belong to. A profile
-can be kept to **one organization**, or to **one project**, both optional:
+can be kept to **one organization**, or to **one project**, both optional.
+Once signed in, `auth login` asks, the way `aws configure` does — Enter keeps
+the value in brackets, `-` removes it:
+
+```text
+The profile may be kept to one organization, or one project (optional: Enter keeps the value in brackets, - removes it).
+Your organizations: acme, globex
+Organization [None]: acme
+Your projects: ops, sales
+Project [None]:
+Signed in as jane@acme.example, kept to organization acme (profile 'default' of /home/jane/.gwenlake/credentials).
+```
+
+An option answers its question in advance, and without a terminal nothing is
+asked: what is not given stays as the profile has it.
 
 ```sh
 gwenlake auth login --organization acme                    # one of your organizations
@@ -142,9 +156,6 @@ only narrow what the credential reaches. A client can say the same for
 itself, which wins over the profile: `Gwenlake(organization="acme",
 project="sales")`, or `GWENLAKE_ORGANIZATION` / `GWENLAKE_PROJECT`; an empty
 string sets the profile's aside.
-
-A profile written by 0.35 or 0.36 (`session_token`, a session bound to one
-organization) is no longer read — sign in again.
 
 Which credentials win:
 
