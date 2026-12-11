@@ -103,6 +103,11 @@ class Datasets:
     def branches(self, id: str) -> List[Dict[str, Any]]:
         return _R(self._client)._list("GET", f"/datasets/{id}/branches")
 
+    def journal(self, id: str, *, branch: Optional[str] = None, view: Optional[str] = None,
+                limit: Optional[int] = None) -> Dict[str, Any]:
+        return _R(self._client)._json("GET", f"/datasets/{id}/journal",
+                                      params={"branch": branch, "view": view, "limit": limit})
+
     def delete_branch(self, id: str, branch: str) -> bool:
         return _R(self._client)._ok("DELETE", f"/datasets/{id}/branches/{branch}")
 
@@ -213,6 +218,11 @@ class AsyncDatasets:
 
     async def branches(self, id: str) -> List[Dict[str, Any]]:
         return await _AR(self._client)._list("GET", f"/datasets/{id}/branches")
+
+    async def journal(self, id: str, *, branch: Optional[str] = None, view: Optional[str] = None,
+                      limit: Optional[int] = None) -> Dict[str, Any]:
+        return await _AR(self._client)._json("GET", f"/datasets/{id}/journal",
+                                             params={"branch": branch, "view": view, "limit": limit})
 
     async def delete_branch(self, id: str, branch: str) -> bool:
         return await _AR(self._client)._ok("DELETE", f"/datasets/{id}/branches/{branch}")

@@ -36,10 +36,17 @@ def _build_body(target_id: str, target_only: bool, branch: Optional[str], source
     return body
 
 
+def _journal_open_body(key: List[str], key_types: Optional[Dict[str, str]], semantic_version: int,
+                       packages: Optional[Dict[str, str]], max_attempts: int) -> Dict[str, Any]:
+    return {"key": list(key), "key_types": dict(key_types or {}), "semantic_version": semantic_version,
+            "packages": dict(packages or {}), "max_attempts": max_attempts}
+
+
 class Builds(Resource):
 
     def run(self, target_id: str, *, target_only: bool = False, branch: Optional[str] = None,
-            source_id: Optional[str] = None, context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+            source_id: Optional[str] = None, context: Optional[Dict[str, Any]] = None,
+            retry_failed: bool = False) -> Dict[str, Any]:
         """Trigger a build of `target_id` (a dataset or model id). Answers the
         batch: `group_id`, `target_id` and `builds` in topological order, the
         last one being the target's. `target_only` skips the upstream chain;
@@ -47,7 +54,22 @@ class Builds(Resource):
         body = _build_body(target_id, target_only, branch, source_id)
         if context:
             body["context"] = context
+        if retry_failed:
+            body["retry_failed"] = True
         return self._json("POST", "/orchestration/builds", json=body)
+
+    def journal_open(self, build_id: str, *, key: List[str], key_types: Optional[Dict[str, str]] = None,
+                     semantic_version: int = 1, packages: Optional[Dict[str, str]] = None,
+                     max_attempts: int = 1) -> Dict[str, Any]:
+        return self._json("POST", f"/orchestration/builds/{build_id}/journal/open",
+                          json=_journal_open_body(key, key_types, semantic_version, packages, max_attempts))
+
+    def journal_publish(self, build_id: str, *, files: List[Any], timeout: Optional[float] = 600) -> Dict[str, Any]:
+        return self._json("POST", f"/orchestration/builds/{build_id}/journal/batches", files=files, timeout=timeout)
+
+    def journal_close(self, build_id: str, *, complete: bool, counts: Optional[Dict[str, int]] = None) -> Dict[str, Any]:
+        return self._json("POST", f"/orchestration/builds/{build_id}/journal/close",
+                          json={"complete": complete, "counts": dict(counts or {})})
 
     def plan(self, target_id: str, *, target_only: bool = False, branch: Optional[str] = None,
              source_id: Optional[str] = None) -> Dict[str, Any]:
@@ -98,11 +120,27 @@ class Builds(Resource):
 class AsyncBuilds(AsyncResource):
 
     async def run(self, target_id: str, *, target_only: bool = False, branch: Optional[str] = None,
-                  source_id: Optional[str] = None, context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                  source_id: Optional[str] = None, context: Optional[Dict[str, Any]] = None,
+                  retry_failed: bool = False) -> Dict[str, Any]:
         body = _build_body(target_id, target_only, branch, source_id)
         if context:
             body["context"] = context
+        if retry_failed:
+            body["retry_failed"] = True
         return await self._json("POST", "/orchestration/builds", json=body)
+
+    async def journal_open(self, build_id: str, *, key: List[str], key_types: Optional[Dict[str, str]] = None,
+                           semantic_version: int = 1, packages: Optional[Dict[str, str]] = None,
+                           max_attempts: int = 1) -> Dict[str, Any]:
+        return await self._json("POST", f"/orchestration/builds/{build_id}/journal/open",
+                                json=_journal_open_body(key, key_types, semantic_version, packages, max_attempts))
+
+    async def journal_publish(self, build_id: str, *, files: List[Any], timeout: Optional[float] = 600) -> Dict[str, Any]:
+        return await self._json("POST", f"/orchestration/builds/{build_id}/journal/batches", files=files, timeout=timeout)
+
+    async def journal_close(self, build_id: str, *, complete: bool, counts: Optional[Dict[str, int]] = None) -> Dict[str, Any]:
+        return await self._json("POST", f"/orchestration/builds/{build_id}/journal/close",
+                                json={"complete": complete, "counts": dict(counts or {})})
 
     async def plan(self, target_id: str, *, target_only: bool = False, branch: Optional[str] = None,
                    source_id: Optional[str] = None) -> Dict[str, Any]:

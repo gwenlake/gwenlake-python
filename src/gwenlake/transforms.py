@@ -782,6 +782,16 @@ class TransformInput:
             order_by=self.order_by if order_by is None else order_by,
         )
 
+    def journal(self, *, latest: bool = True, columns: Optional[Iterable[str]] = None):
+        ref = _ref_to_sql_table(self._client, self.ref) if self.ref.startswith("res.") else self.ref
+        handle = _sql_table(self._client, ref).split("@", 1)[0]
+        base, _, branch = handle.partition(":")
+        if not latest:
+            table = f"{base}.journal"
+        else:
+            table = f"{base}.journal_latest:{branch}" if branch else f"{base}.journal_latest"
+        return _run_arrow(self._client, f"SELECT {_select_clause(columns)} FROM '{table}'").to_pandas()
+
     def iter_dataframes(
         self,
         *,
@@ -2017,8 +2027,13 @@ def transform_df(**bindings: Any) -> Callable:
 
         @functools.wraps(fn)
         def wrapper(client: Any) -> Any:
+            settings = getattr(wrapper, "incremental", None)
+            if settings and settings.get("each") is not None:
+                from gwenlake._each import run_each
+
+                return run_each(client, fn, inputs, outputs, models, connections, settings)
             _step("Read inputs")
-            handles = _output_handles(client, outputs, getattr(wrapper, "incremental", None))
+            handles = _output_handles(client, outputs, settings)
             call_kwargs: Dict[str, Any] = {}
             for name in params:
                 if name in inputs:
@@ -2186,6 +2201,9 @@ def incremental(
     snapshot_inputs: Optional[Iterable[str]] = None,
     require_incremental: bool = False,
     allow_retention: bool = False,
+    each: Optional[Callable] = None,
+    key: Any = None,
+    max_attempts: int = 1,
 ) -> Callable:
     """Make the transform below it incremental — stacked above ``@transform``
     or ``@transform_df``::
@@ -2220,6 +2238,12 @@ def incremental(
         # Bare `@incremental` (no parentheses) is accepted too.
         return incremental()(semantic_version)
     settings = {"semantic_version": int(semantic_version)}
+    if each is not None:
+        from gwenlake._each import each_settings
+
+        settings.update(each_settings(each, key, max_attempts, settings["semantic_version"]))
+    elif key is not None or max_attempts != 1:
+        raise TypeError("key= and max_attempts= go with each=, the function that lists the items")
 
     def decorator(wrapped: Callable) -> Callable:
         if not hasattr(wrapped, "outputs"):
@@ -2229,6 +2253,10 @@ def incremental(
             )
         if getattr(wrapped, "kind", None) == "train":
             raise TypeError("@incremental does not apply to @train: a model is replaced by its training, never appended to")
+        if each is not None:
+            from gwenlake._each import check_each
+
+            check_each(wrapped, settings)
         wrapped.incremental = settings
         return wrapped
 

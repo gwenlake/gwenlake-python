@@ -55,6 +55,11 @@ class Transforms(Resource):
         """The ready-made transform functions of the platform and their parameters."""
         return self._list("GET", "/transforms/functions")
 
+    def journal(self, transform_id: str, *, branch: Optional[str] = None, view: Optional[str] = None,
+                limit: Optional[int] = None) -> Dict[str, Any]:
+        return self._json("GET", f"/transforms/{transform_id}/journal",
+                          params={"branch": branch, "view": view, "limit": limit})
+
 
 class AsyncTransforms(AsyncResource):
 
@@ -87,3 +92,8 @@ class AsyncTransforms(AsyncResource):
 
     async def functions(self) -> List[Dict[str, Any]]:
         return await self._list("GET", "/transforms/functions")
+
+    async def journal(self, transform_id: str, *, branch: Optional[str] = None, view: Optional[str] = None,
+                      limit: Optional[int] = None) -> Dict[str, Any]:
+        return await self._json("GET", f"/transforms/{transform_id}/journal",
+                                params={"branch": branch, "view": view, "limit": limit})
