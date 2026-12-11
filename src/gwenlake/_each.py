@@ -45,8 +45,8 @@ MAX_PACKAGES = 5000
 JOURNAL_PARAMETER = "journal"
 COLUMN_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
 RESERVED_COLUMNS = frozenset({
-    "status", "revision", "attempts", "error", "fingerprint", "semantic_version", "key_columns", "build_id",
-    "created_by", "transform_id", "function", "git_sha", "git_ref", "branch", "started_at", "ended_at",
+    "status", "revision", "attempts", "error", "fingerprint", "upstream", "semantic_version", "key_columns",
+    "build_id", "created_by", "transform_id", "function", "git_sha", "git_ref", "branch", "started_at", "ended_at",
     "published_at", "ordinal", "outputs", "rows", "heads", "packages", "done",
 })
 SCALARS = (str, bytes, bool, int, float, Decimal, date, datetime)
@@ -573,6 +573,43 @@ def _refusal(error: httpx.HTTPStatusError) -> str:
     return f"{error.response.status_code} {detail or error.response.text or error}"
 
 
+def _follows(opened: Dict[str, Any], key: List[str], types: Dict[str, str],
+             function: str) -> List[Tuple[List[str], List[int], Dict[Tuple, int]]]:
+    follows = []
+    for group in opened.get("upstream") or []:
+        datasets = [str(dataset) for dataset in group.get("datasets") or []]
+        names = ", ".join(str(slug) for slug in group.get("slugs") or datasets)
+        columns = [str(column) for column in group.get("key") or []]
+        if not group.get("followed") or not set(columns) <= set(key):
+            print(f"{function}: not following {names}: {group.get('reason') or 'its journal has another key'}",
+                  flush=True)
+            continue
+        rows = [row for row in group.get("rows") or [] if isinstance(row, list) and len(row) == len(columns) + 1]
+        try:
+            values = _canonical([row[:-1] for row in rows], columns, {name: types[name] for name in columns})
+        except GwenlakeException as error:
+            print(f"{function}: not following {names}: {error}", flush=True)
+            continue
+        revisions = {value: int(row[-1]) for value, row in zip(values, rows)}
+        follows.append((datasets, [key.index(column) for column in columns], revisions))
+        print(
+            f"{function}: follows the journal of {names} on {group.get('branch')}"
+            f"{' (key ' + ', '.join(columns) + ')' if columns else ''}: {len(revisions)} key(s) published there",
+            flush=True,
+        )
+    return follows
+
+
+def _upstream(value: Tuple, follows: List[Tuple[List[str], List[int], Dict[Tuple, int]]]) -> Dict[str, int]:
+    found: Dict[str, int] = {}
+    for datasets, positions, revisions in follows:
+        revision = revisions.get(tuple(value[position] for position in positions))
+        if revision is not None:
+            for dataset in datasets:
+                found[dataset] = revision
+    return found
+
+
 def _targets(client: Any, outputs: Dict[str, Any], opened: List[str]) -> Dict[str, str]:
     targets: Dict[str, str] = {}
     for name, spec in outputs.items():
@@ -603,8 +640,8 @@ def run_each(client: Any, fn: Callable, inputs: Dict[str, Any], outputs: Dict[st
     _step("List items")
     items = _items(settings["each"], client, inputs, model_handles, connection_handles)
     raw = [_key_values(item, key, position) for position, item in enumerate(items, start=1)]
-    counts = {"items": len(items), "todo": 0, "skipped": 0, "parked": 0, "processed": 0, "succeeded": 0,
-              "failed": 0, "untracked": 0}
+    counts = {"items": len(items), "todo": 0, "skipped": 0, "parked": 0, "upstream": 0, "processed": 0,
+              "succeeded": 0, "failed": 0, "untracked": 0}
     if not items:
         print(f"{fn.__name__}: each= listed no item, nothing to do.", flush=True)
         return counts
@@ -635,6 +672,7 @@ def run_each(client: Any, fn: Callable, inputs: Dict[str, Any], outputs: Dict[st
         known_keys = _canonical([[(entry.get("key") or {}).get(name) for name in key] for entry in listed], key, types)
         known = dict(zip(known_keys, listed))
         targets = _targets(client, outputs, list(opened.get("outputs") or []))
+        follows = _follows(opened, key, types, fn.__name__)
         retry = bool(opened.get("retry_failed"))
         git_sha = opened.get("git_sha")
         max_attempts = int(opened.get("max_attempts") or settings["max_attempts"])
@@ -653,21 +691,26 @@ def run_each(client: Any, fn: Callable, inputs: Dict[str, Any], outputs: Dict[st
         for item, values, value in zip(items, raw, canonical):
             fingerprint = _fingerprint(item)
             state = known.get(value)
+            upstream = _upstream(value, follows)
             if chosen is not None:
                 if value in chosen:
-                    todo.append((item, values, value, fingerprint, state))
+                    todo.append((item, values, value, fingerprint, state, upstream))
                 continue
             if state is not None and state.get("fingerprint") == fingerprint:
-                if state.get("done"):
-                    counts["skipped"] += 1
-                    continue
-                if (
+                parked = (
                     state.get("status") == "FAILED" and not retry and state.get("git_sha") == git_sha
                     and int(state.get("attempts") or 0) >= max_attempts
-                ):
-                    counts["parked"] += 1
-                    continue
-            todo.append((item, values, value, fingerprint, state))
+                )
+                if (state.get("upstream") or {}) == upstream:
+                    if state.get("done"):
+                        counts["skipped"] += 1
+                        continue
+                    if parked:
+                        counts["parked"] += 1
+                        continue
+                elif state.get("done") or parked:
+                    counts["upstream"] += 1
+            todo.append((item, values, value, fingerprint, state, upstream))
         counts["todo"] = len(todo)
         where = (
             f"journal {opened.get('mode')} on {opened.get('write_branch')}, "
@@ -684,16 +727,17 @@ def run_each(client: Any, fn: Callable, inputs: Dict[str, Any], outputs: Dict[st
                 flush=True,
             )
         else:
+            changed = f" ({counts['upstream']} of them because an upstream key changed)" if counts["upstream"] else ""
             print(
-                f"{fn.__name__}: {counts['items']} items, {counts['todo']} to process, {counts['skipped']} already "
-                f"done, {counts['parked']} failed {max_attempts} time(s) and set aside"
+                f"{fn.__name__}: {counts['items']} items, {counts['todo']} to process{changed}, {counts['skipped']} "
+                f"already done, {counts['parked']} failed {max_attempts} time(s) and set aside"
                 f"{' (retrying failed keys)' if retry else ''}; {where}",
                 flush=True,
             )
 
         readers = {name: _InputReader(client, spec, key) for name, spec in inputs.items()}
         streak = 0
-        for item, values, value, fingerprint, state in todo:
+        for item, values, value, fingerprint, state, upstream in todo:
             label = _label(value, key)
             _step(label)
             key_dict = dict(zip(key, value))
@@ -727,7 +771,7 @@ def run_each(client: Any, fn: Callable, inputs: Dict[str, Any], outputs: Dict[st
                 print(f"{label}: FAILED\n{text}", file=sys.stderr, flush=True)
                 batch.add({
                     "key": _key_json(value, key), "status": "FAILED", "error": text, "fingerprint": fingerprint,
-                    "started_at": started, "ended_at": _now(), "columns": journal.columns,
+                    "upstream": upstream, "started_at": started, "ended_at": _now(), "columns": journal.columns,
                 }, {})
                 if streak >= BREAKER:
                     _publish(batch, counts)
@@ -741,7 +785,7 @@ def run_each(client: Any, fn: Callable, inputs: Dict[str, Any], outputs: Dict[st
                 counts["succeeded"] += 1
                 batch.add({
                     "key": _key_json(value, key), "status": "SUCCESS", "fingerprint": fingerprint,
-                    "started_at": started, "ended_at": _now(), "columns": journal.columns,
+                    "upstream": upstream, "started_at": started, "ended_at": _now(), "columns": journal.columns,
                 }, tables)
             if batch.full():
                 _publish(batch, counts)
@@ -770,6 +814,7 @@ def run_each(client: Any, fn: Callable, inputs: Dict[str, Any], outputs: Dict[st
     print(
         f"{fn.__name__}: {counts['succeeded']} succeeded, {counts['failed']} failed, {counts['skipped']} already done, "
         f"{counts['parked']} set aside"
+        f"{', ' + str(counts['upstream']) + ' redone because an upstream key changed' if counts['upstream'] else ''}"
         f"{'; semantic_version ' + str(opened.get('semantic_version')) + ' now published' if closed.get('switched') else ''}",
         flush=True,
     )
