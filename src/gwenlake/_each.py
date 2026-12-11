@@ -564,6 +564,15 @@ class _Batch:
         return result
 
 
+def _refusal(error: httpx.HTTPStatusError) -> str:
+    try:
+        body = error.response.json()
+    except ValueError:
+        body = None
+    detail = body.get("detail") if isinstance(body, dict) else None
+    return f"{error.response.status_code} {detail or error.response.text or error}"
+
+
 def _targets(client: Any, outputs: Dict[str, Any], opened: List[str]) -> Dict[str, str]:
     targets: Dict[str, str] = {}
     for name, spec in outputs.items():
@@ -602,11 +611,16 @@ def run_each(client: Any, fn: Callable, inputs: Dict[str, Any], outputs: Dict[st
     types = _infer_types(raw, key)
 
     _step("Open journal")
-    opened = client.builds.journal_open(
-        build_id, key=key, key_types=types, semantic_version=settings["semantic_version"],
-        packages=_packages(), max_attempts=settings["max_attempts"],
-    )
+    try:
+        opened = client.builds.journal_open(
+            build_id, key=key, key_types=types, semantic_version=settings["semantic_version"],
+            packages=_packages(), max_attempts=settings["max_attempts"],
+        )
+    except httpx.HTTPStatusError as error:
+        raise GwenlakeException(f"The journal of {fn.__name__} did not open: {_refusal(error)}") from error
     batch = _Batch(client, build_id)
+    selection = opened.get("selection")
+    chosen: Optional[Dict[Tuple, None]] = None
     try:
         types = {name: (opened.get("key_types") or {}).get(name) or types[name] for name in key}
         canonical = _canonical(raw, key, types)
@@ -625,11 +639,24 @@ def run_each(client: Any, fn: Callable, inputs: Dict[str, Any], outputs: Dict[st
         git_sha = opened.get("git_sha")
         max_attempts = int(opened.get("max_attempts") or settings["max_attempts"])
         counts["untracked"] = int(opened.get("untracked") or 0)
+        missing: List[Tuple] = []
+        if selection is not None:
+            picked = [entry or {} for entry in selection.get("keys") or []]
+            chosen = dict.fromkeys(
+                _canonical([[entry.get(name) for name in key] for entry in picked], key, types) if picked else []
+            )
+            missing = [value for value in chosen if value not in seen]
+            counts["selected"] = len(chosen)
+            counts["missing"] = len(missing)
 
         todo = []
         for item, values, value in zip(items, raw, canonical):
             fingerprint = _fingerprint(item)
             state = known.get(value)
+            if chosen is not None:
+                if value in chosen:
+                    todo.append((item, values, value, fingerprint, state))
+                continue
             if state is not None and state.get("fingerprint") == fingerprint:
                 if state.get("done"):
                     counts["skipped"] += 1
@@ -642,13 +669,27 @@ def run_each(client: Any, fn: Callable, inputs: Dict[str, Any], outputs: Dict[st
                     continue
             todo.append((item, values, value, fingerprint, state))
         counts["todo"] = len(todo)
-        print(
-            f"{fn.__name__}: {counts['items']} items, {counts['todo']} to process, {counts['skipped']} already done, "
-            f"{counts['parked']} failed {max_attempts} time(s) and set aside"
-            f"{' (retrying failed keys)' if retry else ''}; journal {opened.get('mode')} on "
-            f"{opened.get('write_branch')}, semantic_version {opened.get('semantic_version')}",
-            flush=True,
+        where = (
+            f"journal {opened.get('mode')} on {opened.get('write_branch')}, "
+            f"semantic_version {opened.get('semantic_version')}"
         )
+        if chosen is not None:
+            origin = "the saved query" if selection.get("source") == "sql_query" else "the reprocess query"
+            examples = ", ".join(_label(value, key) for value in missing[:3])
+            print(
+                f"{fn.__name__}: {counts['selected']} key(s) selected by {origin}, {counts['todo']} of them listed by "
+                f"each= and processed again whatever their state"
+                f"{f', {len(missing)} no longer listed by each= and left as they are (e.g. {examples})' if missing else ''}"
+                f"; {where}",
+                flush=True,
+            )
+        else:
+            print(
+                f"{fn.__name__}: {counts['items']} items, {counts['todo']} to process, {counts['skipped']} already "
+                f"done, {counts['parked']} failed {max_attempts} time(s) and set aside"
+                f"{' (retrying failed keys)' if retry else ''}; {where}",
+                flush=True,
+            )
 
         readers = {name: _InputReader(client, spec, key) for name, spec in inputs.items()}
         streak = 0
@@ -719,6 +760,13 @@ def run_each(client: Any, fn: Callable, inputs: Dict[str, Any], outputs: Dict[st
 
     _step("Close journal")
     closed = client.builds.journal_close(build_id, complete=True, counts=counts) or {}
+    if chosen is not None:
+        print(
+            f"{fn.__name__}: {counts['succeeded']} reprocessed, {counts['failed']} failed, "
+            f"{counts['missing']} selected key(s) not listed by each=",
+            flush=True,
+        )
+        return counts
     print(
         f"{fn.__name__}: {counts['succeeded']} succeeded, {counts['failed']} failed, {counts['skipped']} already done, "
         f"{counts['parked']} set aside"

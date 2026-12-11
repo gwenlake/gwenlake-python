@@ -12,7 +12,7 @@ function with several outputs runs at most once at a time, so a second build
 of it is refused (409) while one is live.
 """
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 from gwenlake._resource import AsyncResource, JobFailed, Resource, poll, poll_async
 
@@ -36,6 +36,16 @@ def _build_body(target_id: str, target_only: bool, branch: Optional[str], source
     return body
 
 
+def _reprocess_body(reprocess: Any) -> Dict[str, Any]:
+    if isinstance(reprocess, str):
+        return {"statement": reprocess}
+    if isinstance(reprocess, Mapping):
+        return dict(reprocess)
+    raise TypeError(
+        f"reprocess takes a SQL statement, or {{'statement': ...}} / {{'sql_query_id': ...}}, got {type(reprocess).__name__}"
+    )
+
+
 def _journal_open_body(key: List[str], key_types: Optional[Dict[str, str]], semantic_version: int,
                        packages: Optional[Dict[str, str]], max_attempts: int) -> Dict[str, Any]:
     return {"key": list(key), "key_types": dict(key_types or {}), "semantic_version": semantic_version,
@@ -46,7 +56,7 @@ class Builds(Resource):
 
     def run(self, target_id: str, *, target_only: bool = False, branch: Optional[str] = None,
             source_id: Optional[str] = None, context: Optional[Dict[str, Any]] = None,
-            retry_failed: bool = False) -> Dict[str, Any]:
+            retry_failed: bool = False, reprocess: Any = None) -> Dict[str, Any]:
         """Trigger a build of `target_id` (a dataset or model id). Answers the
         batch: `group_id`, `target_id` and `builds` in topological order, the
         last one being the target's. `target_only` skips the upstream chain;
@@ -56,6 +66,8 @@ class Builds(Resource):
             body["context"] = context
         if retry_failed:
             body["retry_failed"] = True
+        if reprocess is not None:
+            body["reprocess"] = _reprocess_body(reprocess)
         return self._json("POST", "/orchestration/builds", json=body)
 
     def journal_open(self, build_id: str, *, key: List[str], key_types: Optional[Dict[str, str]] = None,
@@ -121,12 +133,14 @@ class AsyncBuilds(AsyncResource):
 
     async def run(self, target_id: str, *, target_only: bool = False, branch: Optional[str] = None,
                   source_id: Optional[str] = None, context: Optional[Dict[str, Any]] = None,
-                  retry_failed: bool = False) -> Dict[str, Any]:
+                  retry_failed: bool = False, reprocess: Any = None) -> Dict[str, Any]:
         body = _build_body(target_id, target_only, branch, source_id)
         if context:
             body["context"] = context
         if retry_failed:
             body["retry_failed"] = True
+        if reprocess is not None:
+            body["reprocess"] = _reprocess_body(reprocess)
         return await self._json("POST", "/orchestration/builds", json=body)
 
     async def journal_open(self, build_id: str, *, key: List[str], key_types: Optional[Dict[str, str]] = None,
